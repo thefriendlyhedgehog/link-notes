@@ -1,0 +1,17 @@
+{
+  "name": "Link Notes — Local TOTK Companion",
+  "short_name": "Link Notes",
+  "description": "Offline-capable Tears of the Kingdom 100% completion tracker and navigation companion.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1116",
+  "theme_color": "#0b1116",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icons/shrine.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

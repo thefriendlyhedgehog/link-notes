@@ -1,0 +1,425 @@
+"""Tears of the Kingdom progress.sav parser and 100% completion calculator.
+
+Parses raw `progress.sav` binaries as well as JKSV `.zip` backups containing
+`progress.sav`. Uses the (u32 hash, u32 value) table starting at offset 0x28
+up to MetaData.SaveTypeHash (0xA3DB7114), followed by the null-terminated u64
+GUID array.
+"""
+from __future__ import annotations
+
+import io
+import json
+import re
+import struct
+import zipfile
+from pathlib import Path
+from typing import Any
+
+HEADER_MAGIC = 0x01020304
+TABLE_START = 0x28
+SAVE_TYPE_HASH = 0xA3DB7114  # MetaData.SaveTypeHash
+PLAYTIME_HASH = 0xE573F564
+
+STATUS_CLEAR = 1654019904  # mmh3('Clear')
+STATUS_OPEN = 404286466    # mmh3('Open')
+STATUS_ENTER = 2121473774  # mmh3('Enter')
+
+CATEGORY_ORDER = [
+    "shrine",
+    "lightroot",
+    "hidden_korok",
+    "carry_korok",
+    "bubbul",
+    "cave",
+    "well",
+    "chasm",
+    "skyview_tower",
+    "location",
+    "sages_will",
+    "old_map",
+    "addison_sign",
+    "dragon_tear",
+    "great_fairy",
+    "schema_stone",
+    "yiga_schematic",
+    "hinox",
+    "talus",
+    "molduga",
+    "flux_construct",
+    "frox",
+    "gleeok",
+]
+
+CATEGORY_LABELS = {
+    "shrine": "Shrines",
+    "lightroot": "Lightroots",
+    "hidden_korok": "Koroks (Hidden)",
+    "carry_korok": "Korok Friends",
+    "bubbul": "Bubbulfrogs",
+    "cave": "Caves",
+    "well": "Wells",
+    "chasm": "Chasms",
+    "skyview_tower": "Skyview Towers",
+    "location": "Named Locations",
+    "sages_will": "Sage's Wills",
+    "old_map": "Old Maps",
+    "addison_sign": "Addison Signs",
+    "dragon_tear": "Dragon's Tears",
+    "great_fairy": "Fairy Fountains",
+    "schema_stone": "Schema Stones",
+    "yiga_schematic": "Yiga Schematics",
+    "hinox": "Hinox & Stalnox",
+    "talus": "Stone Talus",
+    "molduga": "Molduga",
+    "flux_construct": "Flux Construct",
+    "frox": "Frox",
+    "gleeok": "Gleeok",
+}
+
+
+class SaveError(Exception):
+    """Raised when a buffer is not a valid TotK progress.sav or JKSV zip."""
+
+
+def mmh3(text: str, seed: int = 0) -> int:
+    """Compute MurmurHash3 x86 32-bit hash matching TotK's GameData table."""
+    key = text.encode("utf-8")
+    h = seed & 0xFFFFFFFF
+    c1, c2 = 0xCC9E2D51, 0x1B873593
+    n = len(key) // 4
+    for i in range(n):
+        k = struct.unpack_from("<I", key, i * 4)[0]
+        k = (k * c1) & 0xFFFFFFFF
+        k = ((k << 15) | (k >> 17)) & 0xFFFFFFFF
+        k = (k * c2) & 0xFFFFFFFF
+        h ^= k
+        h = ((h << 13) | (h >> 19)) & 0xFFFFFFFF
+        h = (h * 5 + 0xE6546B64) & 0xFFFFFFFF
+
+    tail = key[n * 4 :]
+    k = 0
+    if len(tail) >= 3:
+        k ^= tail[2] << 16
+    if len(tail) >= 2:
+        k ^= tail[1] << 8
+    if tail:
+        k ^= tail[0]
+        k = (k * c1) & 0xFFFFFFFF
+        k = ((k << 15) | (k >> 17)) & 0xFFFFFFFF
+        k = (k * c2) & 0xFFFFFFFF
+        h ^= k
+
+    h ^= len(key)
+    h ^= h >> 16
+    h = (h * 0x85EBCA6B) & 0xFFFFFFFF
+    h ^= h >> 13
+    h = (h * 0xC2B2AE35) & 0xFFFFFFFF
+    h ^= h >> 16
+    return h
+
+
+SAVE_POS_HASH = mmh3("PlayerStatus.SavePos")
+HEART_MAX_HASH = mmh3("PlayerStatus.HeartMax")
+STAMINA_MAX_HASH = mmh3("PlayerStatus.StaminaMax")
+RUPEE_HASH = mmh3("Pouch.Rupee")
+KOROK_SEED_STOCK_HASH = mmh3("Pouch.KorokNuts")
+
+
+def read_table(buf: bytes) -> tuple[dict[int, int], int]:
+    """Return ({hash: value}, guid_array_offset) from a progress.sav buffer."""
+    if len(buf) < TABLE_START + 8 or struct.unpack_from("<I", buf, 0)[0] != HEADER_MAGIC:
+        raise SaveError("Not a valid TotK progress.sav (invalid header magic)")
+
+    table: dict[int, int] = {}
+    guid_offset: int | None = None
+    end = len(buf) - 8
+    for off in range(TABLE_START, end + 1, 8):
+        h, v = struct.unpack_from("<II", buf, off)
+        if h == SAVE_TYPE_HASH:
+            guid_offset = v
+            break
+        table.setdefault(h, v)
+
+    if guid_offset is None:
+        raise SaveError("Hash table terminator (SaveTypeHash) not found")
+    return table, guid_offset
+
+
+def read_guids(buf: bytes, offset: int) -> set[int]:
+    """Return the set of u64 GUIDs starting at `offset` until 0."""
+    guids: set[int] = set()
+    if not 0 < offset < len(buf):
+        return guids
+    for off in range(offset, len(buf) - 7, 8):
+        g = struct.unpack_from("<Q", buf, off)[0]
+        if g == 0:
+            break
+        guids.add(g)
+    return guids
+
+
+def player_position(buf: bytes, table: dict[int, int]) -> dict[str, Any] | None:
+    """Extract PlayerStatus.SavePos Vector3 if present and valid."""
+    off = table.get(SAVE_POS_HASH)
+    if off is None or not 0 < off <= len(buf) - 12:
+        return None
+    x, y, z = struct.unpack_from("<3f", buf, off)
+    if not all(abs(v) < 20000 for v in (x, y, z)) or (x, y, z) == (0.0, 0.0, 0.0):
+        return None
+    layer = "sky" if y >= 750 else ("depths" if y < -50 else "surface")
+    return {"x": round(x, 1), "y": round(y, 1), "z": round(z, 1), "layer": layer}
+
+
+def extract_progress_sav(raw_bytes: bytes) -> tuple[bytes, str]:
+    """Accept raw `progress.sav` bytes or a JKSV `.zip` containing `progress.sav`."""
+    if len(raw_bytes) >= 4 and struct.unpack_from("<I", raw_bytes, 0)[0] == HEADER_MAGIC:
+        return raw_bytes, "progress.sav"
+
+    if raw_bytes[:2] == b"PK":
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+                candidates = [
+                    info for info in zf.infolist()
+                    if not info.is_dir() and info.filename.lower().endswith("progress.sav")
+                ]
+                if not candidates:
+                    raise SaveError("ZIP archive does not contain progress.sav")
+
+                def sort_key(info: zipfile.ZipInfo) -> tuple[int, int, tuple[int, ...]]:
+                    name = info.filename.replace("\\", "/")
+                    m = re.search(r"slot_(\d+)/progress\.sav$", name, re.I)
+                    slot_score = 1 if m and m.group(1) == "00" else (0 if m else -1)
+                    return (slot_score, info.file_size, info.date_time)
+
+                best = max(candidates, key=sort_key)
+                return zf.read(best.filename), best.filename
+        except zipfile.BadZipFile as exc:
+            raise SaveError(f"Corrupt ZIP archive: {exc}") from exc
+
+    raise SaveError("Unsupported file format: expected progress.sav or JKSV .zip")
+
+
+def _eval_item(item: dict[str, Any], table: dict[int, int], guids: set[int]) -> tuple[bool, bool]:
+    """Return (done, discovered) for a single item record."""
+    rule = item.get("rule", "nonzero")
+    if rule == "guid":
+        g = int(item["guid"])
+        done = g in guids
+        if not done and item.get("fallback_hash") is not None:
+            done = bool(table.get(int(item["fallback_hash"]), 0))
+        return done, False
+
+    if rule == "all_nonzero":
+        hashes = item.get("hashes") or []
+        done = bool(hashes) and all(bool(table.get(int(h), 0)) for h in hashes)
+        return done, False
+
+    h = int(item["hash"])
+    status = table.get(h)
+    if status is None:
+        return False, False
+    if rule == "clear":
+        return status == STATUS_CLEAR, status in (STATUS_OPEN, STATUS_ENTER)
+    if rule == "open":
+        return status == STATUS_OPEN, False
+    return status != 0, False
+
+
+def _medal_tier(pct: float) -> str:
+    if pct >= 100.0:
+        return "master"
+    if pct >= 75.0:
+        return "gold"
+    if pct >= 40.0:
+        return "silver"
+    if pct > 0.0:
+        return "bronze"
+    return "none"
+
+
+def build_medals(categories: dict[str, dict[str, Any]], stats: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build Zelda Notes–style milestone medals from category counts."""
+    specs = [
+        ("shrine", "Shrine Conqueror", "Clear all 152 Shrines of Light"),
+        ("lightroot", "Master of the Depths", "Activate all 120 Lightroots"),
+        ("korok_seeds", "Korok Benefactor", "Collect all 1,000 Korok Seeds"),
+        ("bubbul", "Koltin's Patron", "Claim all 147 Bubbul Gems"),
+        ("cave", "Spelunker of Hyrule", "Discover all Cave Entrances"),
+        ("well", "Well Explorer", "Visit all 59 Wells"),
+        ("addison_sign", "President's Supporter", "Help Addison with all 81 Signs"),
+        ("sages_will", "Wisdom of the Sages", "Collect all 20 Sage's Wills"),
+        ("old_map", "Treasure Seeker", "Find all 31 Old Maps"),
+        ("skyview_tower", "Skywatcher", "Activate all 15 Skyview Towers"),
+        ("dragon_tear", "Keeper of Memories", "Witness all 12 Dragon's Tears"),
+        ("monster_medals", "Monster Hunter", "Defeat Overworld Bosses"),
+    ]
+    medals = []
+    for key, title, desc in specs:
+        if key == "korok_seeds":
+            cur = stats["korok_seeds"]
+            tot = stats["korok_seeds_total"]
+        elif key == "monster_medals":
+            boss_keys = ("hinox", "talus", "molduga", "flux_construct", "frox", "gleeok")
+            cur = sum(categories.get(k, {}).get("done", 0) for k in boss_keys)
+            tot = sum(categories.get(k, {}).get("total", 0) for k in boss_keys)
+        else:
+            c = categories.get(key, {"done": 0, "total": 0})
+            cur, tot = c["done"], c["total"]
+
+        pct = round((cur / tot * 100.0) if tot else 0.0, 1)
+        medals.append({
+            "id": key,
+            "title": title,
+            "description": desc,
+            "done": cur,
+            "total": tot,
+            "percent": pct,
+            "tier": _medal_tier(pct),
+        })
+    return medals
+
+
+def parse_save_bytes(raw_bytes: bytes, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Parse raw `progress.sav` or JKSV `.zip` and evaluate completion against `items`."""
+    buf, source_entry = extract_progress_sav(raw_bytes)
+    table, guid_offset = read_table(buf)
+    guids = read_guids(buf, guid_offset)
+
+    done_ids: list[str] = []
+    discovered_ids: list[str] = []
+    categories: dict[str, dict[str, int]] = {}
+
+    korok_seeds = 0
+    korok_seeds_total = 0
+
+    for item in items:
+        cat = item["cat"]
+        bucket = categories.setdefault(cat, {"done": 0, "discovered": 0, "total": 0})
+        bucket["total"] += 1
+
+        weight = int(item.get("seeds", 1 if cat == "hidden_korok" else (2 if cat == "carry_korok" else 0)))
+        if weight:
+            korok_seeds_total += weight
+
+        is_done, is_disc = _eval_item(item, table, guids)
+        if is_done:
+            bucket["done"] += 1
+            done_ids.append(item["id"])
+            if weight:
+                korok_seeds += weight
+        elif is_disc:
+            bucket["discovered"] += 1
+            discovered_ids.append(item["id"])
+
+    # Compute official-style map completion percentage (100% map objects)
+    map_cats = (
+        "shrine", "lightroot", "hidden_korok", "carry_korok",
+        "cave", "well", "chasm", "skyview_tower", "location", "dragon_tear", "great_fairy"
+    )
+    map_done = sum(categories.get(c, {}).get("done", 0) for c in map_cats)
+    map_total = sum(categories.get(c, {}).get("total", 0) for c in map_cats)
+    all_done = sum(b["done"] for b in categories.values())
+    all_total = sum(b["total"] for b in categories.values())
+
+    version_id = struct.unpack_from("<I", buf, 4)[0]
+    playtime = int(table.get(PLAYTIME_HASH, 0))
+    rupees = int(table.get(RUPEE_HASH, 0))
+
+    stats = {
+        "version_id": version_id,
+        "playtime_sec": playtime,
+        "rupees": rupees,
+        "korok_seeds": korok_seeds,
+        "korok_seeds_total": korok_seeds_total,
+        "map_done": map_done,
+        "map_total": map_total,
+        "map_percent": round((map_done / map_total * 100.0) if map_total else 0.0, 2),
+        "all_done": all_done,
+        "all_total": all_total,
+        "all_percent": round((all_done / all_total * 100.0) if all_total else 0.0, 2),
+    }
+
+    ordered_categories = {}
+    for cat in CATEGORY_ORDER:
+        if cat in categories:
+            b = categories[cat]
+            ordered_categories[cat] = {
+                "label": CATEGORY_LABELS.get(cat, cat),
+                "done": b["done"],
+                "discovered": b["discovered"],
+                "total": b["total"],
+                "percent": round((b["done"] / b["total"] * 100.0) if b["total"] else 0.0, 1),
+            }
+
+    return {
+        "loaded": True,
+        "source_entry": source_entry,
+        "player": player_position(buf, table),
+        "stats": stats,
+        "categories": ordered_categories,
+        "medals": build_medals(categories, stats),
+        "done_ids": done_ids,
+        "discovered_ids": discovered_ids,
+    }
+
+
+def empty_summary(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return a clean zeroed state when no save has been loaded yet."""
+    categories: dict[str, dict[str, int]] = {}
+    korok_seeds_total = 0
+    for item in items:
+        cat = item["cat"]
+        bucket = categories.setdefault(cat, {"done": 0, "discovered": 0, "total": 0})
+        bucket["total"] += 1
+        if cat == "hidden_korok":
+            korok_seeds_total += 1
+        elif cat == "carry_korok":
+            korok_seeds_total += 2
+
+    map_cats = (
+        "shrine", "lightroot", "hidden_korok", "carry_korok",
+        "cave", "well", "chasm", "skyview_tower", "location", "dragon_tear", "great_fairy"
+    )
+    map_total = sum(categories.get(c, {}).get("total", 0) for c in map_cats)
+    all_total = sum(b["total"] for b in categories.values())
+
+    stats = {
+        "version_id": 0,
+        "playtime_sec": 0,
+        "rupees": 0,
+        "korok_seeds": 0,
+        "korok_seeds_total": korok_seeds_total,
+        "map_done": 0,
+        "map_total": map_total,
+        "map_percent": 0.0,
+        "all_done": 0,
+        "all_total": all_total,
+        "all_percent": 0.0,
+    }
+
+    ordered_categories = {}
+    for cat in CATEGORY_ORDER:
+        if cat in categories:
+            b = categories[cat]
+            ordered_categories[cat] = {
+                "label": CATEGORY_LABELS.get(cat, cat),
+                "done": 0,
+                "discovered": 0,
+                "total": b["total"],
+                "percent": 0.0,
+            }
+
+    return {
+        "loaded": False,
+        "source_entry": None,
+        "player": None,
+        "stats": stats,
+        "categories": ordered_categories,
+        "medals": build_medals(categories, stats),
+        "done_ids": [],
+        "discovered_ids": [],
+    }
+
+
+def load_items(items_path: Path) -> list[dict[str, Any]]:
+    return json.loads(items_path.read_text(encoding="utf-8"))

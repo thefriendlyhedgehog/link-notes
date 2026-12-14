@@ -1,0 +1,1301 @@
+package com.linknotes.local;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TimeZone;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class LocalServer {
+    private static final String TAG = "LinkNotesServer";
+    public static final int HTTP_PORT = 8765;
+    public static final int UDP_PORT = 8766;
+    public static final int PAIR_BEACON_PORT = 8767;
+
+    private final Context ctx;
+    private final AssetManager assets;
+    private final File dataDir;
+    private final File savesDir;
+    private final File autobuildsDir;
+    private final File photosDir;
+
+    private final Object lock = new Object();
+    private byte[] itemsBytes;
+    private byte[] actorNamesBytes;
+    private JSONArray itemsArray;
+    private Map<String, String> actorNames = new HashMap<>();
+
+    private JSONObject summary;
+    private JSONObject lastSync = new JSONObject();
+    private JSONObject live = new JSONObject();
+    private JSONArray notes = new JSONArray();
+    private JSONArray itembox = new JSONArray();
+    private JSONArray autobuilds = new JSONArray();
+    private JSONArray photos = new JSONArray();
+    private final Map<String, List<String>> pendingWithdrawBatches = new LinkedHashMap<>();
+
+    private String bridgeToken;
+    private final Set<String> sessions = new HashSet<>();
+    private String pairCode = null;
+    private long pairCodeExpiresMs = 0;
+    private volatile long switchPairExpiresMs = 0;
+    private int sharingRev = 1;
+
+    private volatile boolean running = false;
+    private ServerSocket httpSocket;
+    private DatagramSocket udpSocket;
+    private ExecutorService pool;
+
+    public LocalServer(Context context) {
+        this.ctx = context.getApplicationContext();
+        this.assets = ctx.getAssets();
+        this.dataDir = new File(ctx.getFilesDir(), "data");
+        this.savesDir = new File(ctx.getFilesDir(), "saves");
+        this.autobuildsDir = new File(dataDir, "autobuilds");
+        this.photosDir = new File(dataDir, "photos");
+        dataDir.mkdirs();
+        savesDir.mkdirs();
+        autobuildsDir.mkdirs();
+        photosDir.mkdirs();
+        initState();
+    }
+
+    private void initState() {
+        try {
+            itemsBytes = readAsset("data/items.json");
+            itemsArray = new JSONArray(new String(itemsBytes, StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to load items.json", e);
+            itemsBytes = "[]".getBytes(StandardCharsets.UTF_8);
+            itemsArray = new JSONArray();
+        }
+        try {
+            actorNamesBytes = readAsset("data/actor_names.json");
+            JSONObject obj = new JSONObject(new String(actorNamesBytes, StandardCharsets.UTF_8));
+            java.util.Iterator<String> it = obj.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                actorNames.put(k, obj.optString(k, k));
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "actor_names.json not loaded", e);
+            actorNamesBytes = "{}".getBytes(StandardCharsets.UTF_8);
+        }
+
+        try {
+            loadAuth();
+            notes = readJsonArrayFile(new File(dataDir, "notes.json"));
+            itembox = readJsonArrayFile(new File(dataDir, "itembox.json"));
+            autobuilds = readJsonArrayFile(new File(dataDir, "autobuilds.json"));
+            photos = readJsonArrayFile(new File(dataDir, "photos.json"));
+
+            live.put("active", false);
+            live.put("x", 0.0);
+            live.put("y", 150.0);
+            live.put("z", 0.0);
+            live.put("fx", 0.0);
+            live.put("fy", 0.0);
+            live.put("fz", -1.0);
+            live.put("layer", "surface");
+            live.put("heading", 0.0);
+            live.put("ts", JSONObject.NULL);
+            live.put("epoch", 0.0);
+            live.put("source", "none");
+            live.put("packet_count", 0);
+            live.put("last_event", JSONObject.NULL);
+            live.put("memory_action", JSONObject.NULL);
+            live.put("active_memory_id", JSONObject.NULL);
+
+            lastSync.put("timestamp", JSONObject.NULL);
+            lastSync.put("source", JSONObject.NULL);
+            lastSync.put("filename", JSONObject.NULL);
+
+            summary = SaveParser.emptySummary(itemsArray);
+            File latestSav = new File(savesDir, "latest_progress.sav");
+            if (latestSav.isFile()) {
+                try {
+                    applySave(readFileBytes(latestSav), "latest_progress.sav", "cached");
+                } catch (Exception e) {
+                    Log.w(TAG, "Cached save parse failed", e);
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "initState error", e);
+        }
+    }
+
+    private void loadAuth() throws Exception {
+        File f = new File(dataDir, "auth.json");
+        if (f.isFile()) {
+            try {
+                JSONObject o = new JSONObject(new String(readFileBytes(f), StandardCharsets.UTF_8));
+                String t = o.optString("token", "");
+                if (t.length() >= 32) {
+                    bridgeToken = t;
+                    JSONArray arr = o.optJSONArray("sessions");
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) sessions.add(arr.getString(i));
+                    }
+                    return;
+                }
+            } catch (Exception ignored) {}
+        }
+        bridgeToken = randomHex(32);
+        saveAuth();
+    }
+
+    private void saveAuth() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("token", bridgeToken);
+            JSONArray arr = new JSONArray();
+            for (String s : sessions) arr.put(s);
+            o.put("sessions", arr);
+            writeFileBytes(new File(dataDir, "auth.json"), o.toString(2).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.e(TAG, "saveAuth failed", e);
+        }
+    }
+
+    public synchronized void start() {
+        if (running) return;
+        running = true;
+        pool = Executors.newCachedThreadPool();
+
+        pool.execute(this::runUdpLoop);
+        pool.execute(this::runHttpLoop);
+    }
+
+    public synchronized void stop() {
+        running = false;
+        try { if (httpSocket != null) httpSocket.close(); } catch (Exception ignored) {}
+        try { if (udpSocket != null) udpSocket.close(); } catch (Exception ignored) {}
+        if (pool != null) pool.shutdownNow();
+    }
+
+    private void runUdpLoop() {
+        try {
+            udpSocket = new DatagramSocket(UDP_PORT);
+            udpSocket.setBroadcast(true);
+            byte[] buf = new byte[4096];
+            Log.i(TAG, "UDP telemetry listening on :" + UDP_PORT);
+            while (running) {
+                DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                udpSocket.receive(pkt);
+                String msg = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8).trim();
+                try {
+                    JSONObject obj = new JSONObject(msg);
+                    String ptype = obj.optString("type", "pos");
+                    String tok = obj.optString("tok", "");
+                    if ("discover".equals(ptype)) {
+                        boolean windowOpen = System.currentTimeMillis() < switchPairExpiresMs;
+                        boolean knownTok = !tok.isEmpty() && constantTimeEq(tok, bridgeToken);
+                        if (windowOpen || knownTok) {
+                            String reply = "ZNPAIR\nhost=" + getLanIp()
+                                    + "\nport=" + UDP_PORT
+                                    + "\nhttp_port=" + HTTP_PORT
+                                    + "\ntoken=" + bridgeToken + "\n";
+                            byte[] rb = reply.getBytes(StandardCharsets.UTF_8);
+                            udpSocket.send(new DatagramPacket(rb, rb.length, pkt.getSocketAddress()));
+                            if (windowOpen) switchPairExpiresMs = 0;
+                            Log.i(TAG, "Sent ZNPAIR offer to " + pkt.getSocketAddress());
+                        }
+                        continue;
+                    }
+                    if (!constantTimeEq(tok, bridgeToken)) continue;
+                    if (switchPairExpiresMs > 0) switchPairExpiresMs = 0;
+                    updateLive(obj, true);
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception e) {
+            if (running) Log.e(TAG, "UDP loop error", e);
+        }
+    }
+
+    private void runHttpLoop() {
+        try {
+            httpSocket = new ServerSocket(HTTP_PORT);
+            Log.i(TAG, "HTTP server listening on :" + HTTP_PORT);
+            while (running) {
+                Socket client = httpSocket.accept();
+                pool.execute(() -> handleClient(client));
+            }
+        } catch (Exception e) {
+            if (running) Log.e(TAG, "HTTP loop error", e);
+        }
+    }
+
+    private void handleClient(Socket sock) {
+        try (Socket s = sock) {
+            s.setSoTimeout(15000);
+            BufferedInputStream in = new BufferedInputStream(s.getInputStream());
+            OutputStream out = s.getOutputStream();
+
+            String reqLine = readLine(in);
+            if (reqLine == null || reqLine.isEmpty()) return;
+            String[] parts = reqLine.split(" ");
+            if (parts.length < 2) return;
+            String method = parts[0].toUpperCase(Locale.US);
+            String rawTarget = parts[1];
+            int qIdx = rawTarget.indexOf('?');
+            String path = URLDecoder.decode(qIdx >= 0 ? rawTarget.substring(0, qIdx) : rawTarget, "UTF-8");
+
+            Map<String, String> headers = new HashMap<>();
+            int contentLen = 0;
+            String line;
+            while ((line = readLine(in)) != null && !line.isEmpty()) {
+                int c = line.indexOf(':');
+                if (c > 0) {
+                    String k = line.substring(0, c).trim().toLowerCase(Locale.US);
+                    String v = line.substring(c + 1).trim();
+                    headers.put(k, v);
+                    if ("content-length".equals(k)) {
+                        try { contentLen = Integer.parseInt(v); } catch (Exception ignored) {}
+                    }
+                }
+            }
+
+            byte[] body = new byte[0];
+            if (contentLen > 0 && contentLen <= 32 * 1024 * 1024) {
+                body = readExact(in, contentLen);
+            }
+
+            boolean isLocal = s.getInetAddress() != null && s.getInetAddress().isLoopbackAddress();
+            boolean authed = isLocal || isAuthorized(headers);
+
+            if ("OPTIONS".equals(method)) {
+                sendResponse(out, 204, "text/plain", new byte[0], null);
+                return;
+            }
+
+            if ("GET".equals(method)) {
+                handleGet(path, authed, isLocal, out);
+            } else if ("POST".equals(method)) {
+                handlePost(path, headers, body, authed, isLocal, out);
+            } else if ("DELETE".equals(method)) {
+                handleDelete(path, authed, out);
+            } else {
+                sendJson(out, 405, "{\"error\":\"Method not allowed\"}");
+            }
+        } catch (Exception e) {
+            Log.d(TAG, "Client error: " + e.getMessage());
+        }
+    }
+
+    private boolean isAuthorized(Map<String, String> headers) {
+        String htok = headers.get("x-bridge-token");
+        if (htok != null && constantTimeEq(htok, bridgeToken)) return true;
+        String cookie = headers.get("cookie");
+        if (cookie != null) {
+            for (String part : cookie.split(";")) {
+                String p = part.trim();
+                if (p.startsWith("zn_session=")) {
+                    String val = p.substring("zn_session=".length()).trim();
+                    synchronized (lock) {
+                        if (sessions.contains(val)) return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private void handleGet(String path, boolean authed, boolean isLocal, OutputStream out) throws Exception {
+        if (path.startsWith("/api/")) {
+            if (!authed) {
+                sendJson(out, 401, "{\"error\":\"Unauthorized — pair this device first\"}");
+                return;
+            }
+            if ("/api/items".equals(path)) {
+                sendResponse(out, 200, "application/json; charset=utf-8", itemsBytes, null);
+                return;
+            }
+            if ("/api/actor-names".equals(path)) {
+                sendResponse(out, 200, "application/json; charset=utf-8", actorNamesBytes, null);
+                return;
+            }
+            if ("/api/state".equals(path)) {
+                sendJson(out, 200, buildStateJson(isLocal).toString());
+                return;
+            }
+            if ("/api/live".equals(path)) {
+                JSONObject lv;
+                synchronized (lock) {
+                    lv = new JSONObject(live.toString());
+                    lv.put("save_ts", lastSync.opt("timestamp"));
+                    lv.put("sharing_rev", sharingRev);
+                    long remMs = switchPairExpiresMs - System.currentTimeMillis();
+                    lv.put("pair_window_sec", remMs > 0 ? (int) ((remMs + 999) / 1000) : 0);
+                }
+                sendJson(out, 200, lv.toString());
+                return;
+            }
+            if ("/api/notes".equals(path)) {
+                synchronized (lock) { sendJson(out, 200, notes.toString()); }
+                return;
+            }
+            if ("/api/itembox".equals(path)) {
+                JSONArray enriched = new JSONArray();
+                synchronized (lock) {
+                    for (int i = 0; i < itembox.length(); i++) {
+                        enriched.put(enrichItem(itembox.getJSONObject(i)));
+                    }
+                }
+                sendJson(out, 200, enriched.toString());
+                return;
+            }
+            if ("/api/autobuilds".equals(path)) {
+                synchronized (lock) { sendJson(out, 200, autobuilds.toString()); }
+                return;
+            }
+            if ("/api/photos".equals(path)) {
+                synchronized (lock) { sendJson(out, 200, photos.toString()); }
+                return;
+            }
+            if (path.startsWith("/api/autobuilds/") && path.endsWith("/thumb")) {
+                String id = sanitizeId(path.substring("/api/autobuilds/".length(), path.length() - "/thumb".length()));
+                File fp = new File(autobuildsDir, id + ".png");
+                File fj = new File(autobuildsDir, id + ".jpg");
+                if (fp.isFile()) sendResponse(out, 200, "image/png", readFileBytes(fp), null);
+                else if (fj.isFile()) sendResponse(out, 200, "image/jpeg", readFileBytes(fj), null);
+                else sendJson(out, 404, "{\"error\":\"Thumbnail not found\"}");
+                return;
+            }
+            if (path.startsWith("/api/photos/") && path.endsWith("/image")) {
+                String id = path.substring("/api/photos/".length(), path.length() - "/image".length());
+                String sid = sanitizeId(id);
+                File fj = new File(photosDir, sid + ".jpg");
+                File fp = new File(photosDir, sid + ".png");
+                if (fj.isFile()) sendResponse(out, 200, "image/jpeg", readFileBytes(fj), null);
+                else if (fp.isFile()) sendResponse(out, 200, "image/png", readFileBytes(fp), null);
+                else sendJson(out, 404, "{\"error\":\"Photo not found\"}");
+                return;
+            }
+            if ("/api/bridge/status".equals(path)) {
+                boolean hasWithdraw = false;
+                synchronized (lock) {
+                    for (int i = 0; i < itembox.length(); i++) {
+                        if (itembox.getJSONObject(i).optBoolean("will_withdraw", false)) {
+                            hasWithdraw = true;
+                            break;
+                        }
+                    }
+                }
+                sendText(out, 200, hasWithdraw ? "1\n" : "0\n");
+                return;
+            }
+            if ("/api/bridge/itembox/withdraw".equals(path)) {
+                sendText(out, 200, bridgeItemboxWithdrawTsv());
+                return;
+            }
+            if ("/api/bridge/combine/list".equals(path)) {
+                StringBuilder sb = new StringBuilder();
+                synchronized (lock) {
+                    for (int i = 0; i < autobuilds.length(); i++) {
+                        JSONObject ab = autobuilds.getJSONObject(i);
+                        String id = sanitizeId(ab.optString("id", ""));
+                        if (ab.optBoolean("will_receive", false) && !id.isEmpty()
+                                && new File(autobuildsDir, id + ".bin").isFile()) {
+                            sb.append(id).append('\n');
+                        }
+                    }
+                }
+                sendText(out, 200, sb.toString());
+                return;
+            }
+            if (path.startsWith("/api/bridge/combine/get/")) {
+                String id = sanitizeId(path.substring("/api/bridge/combine/get/".length()));
+                byte[] resp = bridgeCombineGetBlob(id);
+                if (resp == null) {
+                    sendJson(out, 404, "{\"error\":\"Blueprint blob not found\"}");
+                    return;
+                }
+                sendResponse(out, 200, "application/octet-stream", resp, null);
+                return;
+            }
+            sendJson(out, 404, "{\"error\":\"Not found\"}");
+            return;
+        }
+
+        // Static assets from assets/public/
+        String rel = "/".equals(path) ? "index.html" : path.replaceFirst("^/+", "");
+        if (rel.contains("..")) {
+            sendJson(out, 403, "{\"error\":\"Forbidden\"}");
+            return;
+        }
+        try {
+            byte[] content = readAsset("public/" + rel);
+            sendResponse(out, 200, guessMime(rel), content, null);
+        } catch (IOException e) {
+            sendJson(out, 404, "{\"error\":\"Not found\"}");
+        }
+    }
+
+    private void handlePost(String path, Map<String, String> headers, byte[] body,
+                            boolean authed, boolean isLocal, OutputStream out) throws Exception {
+        if ("/api/pair".equals(path)) {
+            JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            String code = req.optString("code", "").trim();
+            synchronized (lock) {
+                if (pairCode != null && System.currentTimeMillis() < pairCodeExpiresMs && pairCode.equals(code)) {
+                    String sess = randomHex(24);
+                    sessions.add(sess);
+                    pairCode = null;
+                    saveAuth();
+                    Map<String, String> extra = new HashMap<>();
+                    extra.put("Set-Cookie", "zn_session=" + sess + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000");
+                    sendResponse(out, 200, "application/json; charset=utf-8", "{\"ok\":true}".getBytes(StandardCharsets.UTF_8), extra);
+                    return;
+                }
+            }
+            sendJson(out, 401, "{\"error\":\"Invalid or expired pairing code\"}");
+            return;
+        }
+
+        if (path.startsWith("/api/") && !authed) {
+            sendJson(out, 401, "{\"error\":\"Unauthorized\"}");
+            return;
+        }
+
+        if ("/api/bridge/pair-window".equals(path)) {
+            switchPairExpiresMs = System.currentTimeMillis() + 60_000L;
+            startPairBeacon();
+            JSONObject res = new JSONObject();
+            res.put("active", true);
+            res.put("expires_in", 60);
+            res.put("lan_ip", getLanIp());
+            res.put("udp_port", UDP_PORT);
+            sendJson(out, 200, res.toString());
+            return;
+        }
+
+        if ("/api/pair-code".equals(path)) {
+            synchronized (lock) {
+                int c = 100000 + new SecureRandom().nextInt(900000);
+                pairCode = String.valueOf(c);
+                pairCodeExpiresMs = System.currentTimeMillis() + 300_000L;
+                JSONObject res = new JSONObject();
+                res.put("code", pairCode);
+                res.put("expires_in", 300);
+                sendJson(out, 200, res.toString());
+            }
+            return;
+        }
+
+        if ("/api/live".equals(path)) {
+            JSONObject payload = body.length > 0 ? new JSONObject(new String(body, StandardCharsets.UTF_8)) : new JSONObject();
+            JSONObject lv = updateLive(payload, false);
+            sendJson(out, 200, lv.toString());
+            return;
+        }
+
+        if ("/api/upload".equals(path)) {
+            String fname = headers.getOrDefault("x-filename", "progress.sav");
+            try {
+                applySave(body, fname, "upload");
+                sendJson(out, 200, buildStateJson(isLocal).toString());
+            } catch (Exception e) {
+                JSONObject err = new JSONObject();
+                err.put("error", e.getMessage());
+                sendJson(out, 400, err.toString());
+            }
+            return;
+        }
+
+        if ("/api/notes".equals(path)) {
+            JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            JSONObject rec = new JSONObject();
+            rec.put("id", uuid12());
+            rec.put("title", req.optString("title", "Note"));
+            rec.put("body", req.optString("body", ""));
+            rec.put("x", req.optDouble("x", 0.0));
+            rec.put("y", req.optDouble("y", 150.0));
+            rec.put("z", req.optDouble("z", 0.0));
+            rec.put("layer", req.optString("layer", "surface"));
+            rec.put("created_at", nowIso());
+            synchronized (lock) {
+                notes = prepend(notes, rec);
+                writeJsonArrayFile(new File(dataDir, "notes.json"), notes);
+            }
+            sendJson(out, 200, rec.toString());
+            return;
+        }
+
+        if ("/api/itembox".equals(path)) {
+            JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            String rawName = req.optString("name", "").trim();
+            String itemId = req.optString("item_id", rawName).trim();
+            String attachedId = req.optString("attached_id", req.optString("attached", "")).trim();
+            JSONObject rec = new JSONObject();
+            rec.put("id", uuid12());
+            rec.put("item_id", itemId);
+            rec.put("name", displayName(rawName.isEmpty() ? itemId : rawName));
+            rec.put("category", req.optString("category", inferCategory(itemId)));
+            rec.put("qty", Math.max(1, req.optInt("qty", 1)));
+            rec.put("attached_id", attachedId);
+            rec.put("attached_name", attachedId.isEmpty() ? "" : displayName(attachedId));
+            rec.put("bonus", req.optString("bonus", ""));
+            rec.put("will_withdraw", false);
+            rec.put("source", "manual");
+            rec.put("created_at", nowIso());
+            synchronized (lock) {
+                itembox = prepend(itembox, rec);
+                sharingRev++;
+                writeJsonArrayFile(new File(dataDir, "itembox.json"), itembox);
+            }
+            sendJson(out, 200, enrichItem(rec).toString());
+            return;
+        }
+
+        if (path.startsWith("/api/itembox/") && (path.endsWith("/toggle-withdraw") || path.endsWith("/toggle"))) {
+            int endIdx = path.endsWith("/toggle-withdraw") ? path.length() - "/toggle-withdraw".length() : path.length() - "/toggle".length();
+            String id = path.substring("/api/itembox/".length(), endIdx);
+            synchronized (lock) {
+                for (int i = 0; i < itembox.length(); i++) {
+                    JSONObject it = itembox.getJSONObject(i);
+                    if (id.equals(it.optString("id"))) {
+                        it.put("will_withdraw", !it.optBoolean("will_withdraw", false));
+                        sharingRev++;
+                        writeJsonArrayFile(new File(dataDir, "itembox.json"), itembox);
+                        sendJson(out, 200, enrichItem(it).toString());
+                        return;
+                    }
+                }
+            }
+            sendJson(out, 404, "{\"error\":\"Item not found\"}");
+            return;
+        }
+
+        if ("/api/autobuilds".equals(path)) {
+            JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            JSONObject rec = new JSONObject();
+            rec.put("id", uuid12());
+            rec.put("name", req.optString("name", "Autobuild"));
+            rec.put("cost", req.optInt("cost", 0));
+            rec.put("notes", req.optString("notes", ""));
+            rec.put("will_receive", false);
+            rec.put("has_blob", false);
+            rec.put("has_thumb", false);
+            rec.put("source", "manual");
+            rec.put("created_at", nowIso());
+            synchronized (lock) {
+                autobuilds = prepend(autobuilds, rec);
+                sharingRev++;
+                writeJsonArrayFile(new File(dataDir, "autobuilds.json"), autobuilds);
+            }
+            sendJson(out, 200, rec.toString());
+            return;
+        }
+
+        if (path.startsWith("/api/autobuilds/") && (path.endsWith("/toggle-receive") || path.endsWith("/toggle"))) {
+            int endIdx = path.endsWith("/toggle-receive") ? path.length() - "/toggle-receive".length() : path.length() - "/toggle".length();
+            String id = path.substring("/api/autobuilds/".length(), endIdx);
+            synchronized (lock) {
+                for (int i = 0; i < autobuilds.length(); i++) {
+                    JSONObject ab = autobuilds.getJSONObject(i);
+                    if (id.equals(ab.optString("id"))) {
+                        ab.put("will_receive", !ab.optBoolean("will_receive", false));
+                        sharingRev++;
+                        writeJsonArrayFile(new File(dataDir, "autobuilds.json"), autobuilds);
+                        sendJson(out, 200, ab.toString());
+                        return;
+                    }
+                }
+            }
+            sendJson(out, 404, "{\"error\":\"Autobuild not found\"}");
+            return;
+        }
+
+        if ("/api/bridge/itembox/insert".equals(path)) {
+            int count = bridgeItemboxInsertTsv(new String(body, StandardCharsets.UTF_8));
+            sendText(out, 200, "OK " + count + "\n");
+            return;
+        }
+
+        if ("/api/bridge/itembox/ack".equals(path)) {
+            bridgeItemboxAck(new String(body, StandardCharsets.UTF_8));
+            sendText(out, 200, "OK\n");
+            return;
+        }
+
+        if ("/api/bridge/combine/create".equals(path)) {
+            String id = bridgeCombineCreate(body);
+            if (id != null) sendText(out, 200, "OK " + id + "\n");
+            else sendJson(out, 400, "{\"error\":\"Invalid ZCMB payload\"}");
+            return;
+        }
+
+        if ("/api/bridge/combine/ack".equals(path)) {
+            String cid = sanitizeId(new String(body, StandardCharsets.UTF_8).trim());
+            synchronized (lock) {
+                for (int i = 0; i < autobuilds.length(); i++) {
+                    JSONObject ab = autobuilds.getJSONObject(i);
+                    if (cid.equals(ab.optString("id"))) {
+                        ab.put("will_receive", false);
+                        sharingRev++;
+                        writeJsonArrayFile(new File(dataDir, "autobuilds.json"), autobuilds);
+                        break;
+                    }
+                }
+            }
+            sendText(out, 200, "OK\n");
+            return;
+        }
+
+        if ("/api/bridge/photo/create".equals(path)) {
+            String id = bridgePhotoCreate(body);
+            if (id != null) sendText(out, 200, "OK " + id + "\n");
+            else sendJson(out, 400, "{\"error\":\"Invalid ZPHO payload\"}");
+            return;
+        }
+
+        if ("/api/sync-ftp".equals(path)) {
+            sendJson(out, 400, "{\"error\":\"Use Switch 2 live bridge auto-sync or Upload Save File on Android\"}");
+            return;
+        }
+
+        sendJson(out, 404, "{\"error\":\"Not found\"}");
+    }
+
+    private void handleDelete(String path, boolean authed, OutputStream out) throws Exception {
+        if (!authed) {
+            sendJson(out, 401, "{\"error\":\"Unauthorized\"}");
+            return;
+        }
+        if (path.startsWith("/api/notes/")) {
+            String id = path.substring("/api/notes/".length());
+            synchronized (lock) {
+                notes = removeById(notes, id);
+                writeJsonArrayFile(new File(dataDir, "notes.json"), notes);
+            }
+            sendJson(out, 200, "{\"ok\":true}");
+            return;
+        }
+        if (path.startsWith("/api/itembox/")) {
+            String id = path.substring("/api/itembox/".length());
+            synchronized (lock) {
+                itembox = removeById(itembox, id);
+                sharingRev++;
+                writeJsonArrayFile(new File(dataDir, "itembox.json"), itembox);
+            }
+            sendJson(out, 200, "{\"ok\":true}");
+            return;
+        }
+        if (path.startsWith("/api/autobuilds/")) {
+            String id = sanitizeId(path.substring("/api/autobuilds/".length()));
+            synchronized (lock) {
+                autobuilds = removeById(autobuilds, id);
+                sharingRev++;
+                writeJsonArrayFile(new File(dataDir, "autobuilds.json"), autobuilds);
+            }
+            new File(autobuildsDir, id + ".bin").delete();
+            new File(autobuildsDir, id + ".jpg").delete();
+            sendJson(out, 200, "{\"ok\":true}");
+            return;
+        }
+        if (path.startsWith("/api/photos/")) {
+            String id = sanitizeId(path.substring("/api/photos/".length()));
+            synchronized (lock) {
+                photos = removeById(photos, id);
+                sharingRev++;
+                writeJsonArrayFile(new File(dataDir, "photos.json"), photos);
+            }
+            new File(photosDir, id + ".jpg").delete();
+            new File(photosDir, id + ".png").delete();
+            sendJson(out, 200, "{\"ok\":true}");
+            return;
+        }
+        sendJson(out, 404, "{\"error\":\"Not found\"}");
+    }
+
+    private JSONObject updateLive(JSONObject payload, boolean fromUdp) throws Exception {
+        String now = nowIso();
+        double epoch = System.currentTimeMillis() / 1000.0;
+        String ptype = payload.optString("type", "pos");
+        synchronized (lock) {
+            if ("memory".equals(ptype) || (fromUdp && ("save_flags".equals(ptype) || "ugc".equals(ptype)))) {
+                if (fromUdp) live.put("packet_count", live.optInt("packet_count", 0) + 1);
+                live.put("ts", now);
+                live.put("epoch", epoch);
+                if ("memory".equals(ptype)) {
+                    String action = payload.optString("action", "").trim().toLowerCase(Locale.US);
+                    int mid = payload.optInt("memory_id", -1);
+                    if (!"play".equals(action) && !"stop".equals(action)) {
+                        action = mid >= 0 ? "play" : "stop";
+                    }
+                    live.put("memory_action", action);
+                    if ("play".equals(action) && mid >= 0) live.put("active_memory_id", mid);
+                    else live.put("active_memory_id", JSONObject.NULL);
+                    live.put("last_event", "memory:" + action);
+                } else {
+                    live.put("last_event", ptype);
+                }
+                return new JSONObject(live.toString());
+            }
+
+            double x = payload.optDouble("x", live.optDouble("x", 0.0));
+            double y = payload.optDouble("y", live.optDouble("y", 150.0));
+            double z = payload.optDouble("z", live.optDouble("z", 0.0));
+            double fx = payload.optDouble("fx", live.optDouble("fx", 0.0));
+            double fy = payload.optDouble("fy", live.optDouble("fy", 0.0));
+            double fz = payload.optDouble("fz", live.optDouble("fz", -1.0));
+            String layer = payload.optString("layer", "");
+            if (!"sky".equals(layer) && !"surface".equals(layer) && !"depths".equals(layer)) {
+                layer = y >= 750 ? "sky" : (y < -50 ? "depths" : "surface");
+            }
+            double heading;
+            if (payload.has("heading") && !fromUdp) {
+                heading = ((payload.optDouble("heading", 0.0) % 360.0) + 360.0) % 360.0;
+            } else if (fx != 0.0 || fz != 0.0) {
+                heading = (Math.toDegrees(Math.atan2(fx, -fz)) + 360.0) % 360.0;
+            } else {
+                heading = live.optDouble("heading", 0.0);
+            }
+            live.put("active", payload.optBoolean("active", true));
+            live.put("x", Math.round(x * 100.0) / 100.0);
+            live.put("y", Math.round(y * 100.0) / 100.0);
+            live.put("z", Math.round(z * 100.0) / 100.0);
+            live.put("fx", Math.round(fx * 1000.0) / 1000.0);
+            live.put("fy", Math.round(fy * 1000.0) / 1000.0);
+            live.put("fz", Math.round(fz * 1000.0) / 1000.0);
+            live.put("layer", layer);
+            live.put("heading", Math.round(heading * 10.0) / 10.0);
+            live.put("ts", now);
+            live.put("epoch", epoch);
+            live.put("source", fromUdp ? "switch2_udp" : payload.optString("source", "manual"));
+            if (fromUdp) live.put("packet_count", live.optInt("packet_count", 0) + 1);
+            if (fromUdp) live.put("last_event", ptype);
+            return new JSONObject(live.toString());
+        }
+    }
+
+    private void applySave(byte[] rawBytes, String filename, String source) throws Exception {
+        JSONObject parsed = SaveParser.parseSaveBytes(rawBytes, itemsArray);
+        writeFileBytes(new File(savesDir, "latest_progress.sav"), rawBytes);
+        synchronized (lock) {
+            summary = parsed;
+            lastSync.put("timestamp", nowIso());
+            lastSync.put("source", source);
+            lastSync.put("filename", filename);
+            if (!live.optBoolean("active", false) && !parsed.isNull("player")) {
+                JSONObject p = parsed.getJSONObject("player");
+                live.put("x", p.optDouble("x", 0.0));
+                live.put("y", p.optDouble("y", 150.0));
+                live.put("z", p.optDouble("z", 0.0));
+                live.put("layer", p.optString("layer", "surface"));
+                live.put("source", "save_pos");
+            }
+        }
+    }
+
+    private JSONObject buildStateJson(boolean includeToken) throws Exception {
+        synchronized (lock) {
+            JSONObject st = new JSONObject(summary.toString());
+            st.put("last_sync", new JSONObject(lastSync.toString()));
+            st.put("live", new JSONObject(live.toString()));
+            st.put("lan_ip", getLanIp());
+            st.put("udp_port", UDP_PORT);
+            st.put("http_port", HTTP_PORT);
+            if (includeToken) st.put("bridge_token", bridgeToken);
+            return st;
+        }
+    }
+
+    private int bridgeItemboxInsertTsv(String text) throws Exception {
+        String now = nowIso();
+        synchronized (lock) {
+            for (String line : text.split("\n")) {
+                String t = line.trim();
+                if (t.isEmpty()) continue;
+                String[] p = line.split("\t", -1);
+                String itemId = p.length > 0 ? p[0].trim() : "";
+                if (itemId.isEmpty()) continue;
+                String attachedId = p.length > 1 ? p[1].trim() : "";
+                int curDur = parseIntSafe(p.length > 2 ? p[2] : "", -1);
+                int maxDur = parseIntSafe(p.length > 3 ? p[3] : "", -1);
+                String exType = p.length > 4 ? p[4].trim() : "";
+                int exVal = parseIntSafe(p.length > 5 ? p[5] : "", 0);
+                int exLife = parseIntSafe(p.length > 6 ? p[6] : "", 0);
+                boolean hasEx = p.length > 7 && ("1".equals(p[7].trim()) || "true".equalsIgnoreCase(p[7].trim()));
+
+                JSONObject rec = new JSONObject();
+                rec.put("id", uuid12());
+                rec.put("item_id", itemId);
+                rec.put("name", displayName(itemId));
+                rec.put("category", inferCategory(itemId));
+                rec.put("qty", 1);
+                rec.put("attached_id", attachedId);
+                rec.put("attached_name", attachedId.isEmpty() ? "" : displayName(attachedId));
+                rec.put("cur_durability", curDur);
+                rec.put("max_durability", maxDur);
+                rec.put("ex_effect_type", exType);
+                rec.put("ex_effect_value", exVal);
+                rec.put("record_extra_life", exLife);
+                rec.put("has_record_extra_life", hasEx);
+                rec.put("bonus", exType.isEmpty() ? "" : (exType + " +" + exVal));
+                rec.put("will_withdraw", false);
+                rec.put("source", "game");
+                rec.put("created_at", now);
+                itembox.put(rec);
+            }
+            sharingRev++;
+            writeJsonArrayFile(new File(dataDir, "itembox.json"), itembox);
+            return itembox.length();
+        }
+    }
+
+    private String bridgeItemboxWithdrawTsv() throws Exception {
+        synchronized (lock) {
+            List<JSONObject> sel = new ArrayList<>();
+            List<String> ids = new ArrayList<>();
+            for (int i = 0; i < itembox.length() && sel.size() < 10; i++) {
+                JSONObject it = itembox.getJSONObject(i);
+                if (it.optBoolean("will_withdraw", false)) {
+                    sel.add(it);
+                    ids.add(it.optString("id", ""));
+                }
+            }
+            String batchId = uuid12();
+            pendingWithdrawBatches.put(batchId, ids);
+            while (pendingWithdrawBatches.size() > 16) {
+                String oldest = pendingWithdrawBatches.keySet().iterator().next();
+                pendingWithdrawBatches.remove(oldest);
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("BATCH ").append(batchId).append(" 0\n");
+            for (JSONObject it : sel) {
+                sb.append(it.optString("item_id", it.optString("name", ""))).append('\t')
+                  .append(it.optString("attached_id", "")).append('\t')
+                  .append(it.optInt("cur_durability", -1)).append('\t')
+                  .append(it.optInt("max_durability", -1)).append('\t')
+                  .append(it.optString("ex_effect_type", "")).append('\t')
+                  .append(it.optInt("ex_effect_value", 0)).append('\t')
+                  .append(it.optInt("record_extra_life", 0)).append('\t')
+                  .append(it.optBoolean("has_record_extra_life", false) ? "1" : "0").append('\n');
+            }
+            return sb.toString();
+        }
+    }
+
+    private void bridgeItemboxAck(String batchId) throws Exception {
+        String bid = batchId.trim();
+        synchronized (lock) {
+            List<String> ids = pendingWithdrawBatches.remove(bid);
+            if (ids != null && !ids.isEmpty()) {
+                Set<String> set = new HashSet<>(ids);
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < itembox.length(); i++) {
+                    JSONObject it = itembox.getJSONObject(i);
+                    if (!set.contains(it.optString("id"))) next.put(it);
+                }
+                itembox = next;
+                sharingRev++;
+                writeJsonArrayFile(new File(dataDir, "itembox.json"), itembox);
+            }
+        }
+    }
+
+    private String bridgeCombineCreate(byte[] body) throws Exception {
+        if (body.length < 40 || body[0] != 'Z' || body[1] != 'C' || body[2] != 'M' || body[3] != 'B') return null;
+        int bodySize = u32le(body, 4);
+        int thumbSize = u32le(body, 8);
+        if (bodySize <= 0 || thumbSize < 0 || 40 + bodySize + thumbSize > body.length) return null;
+
+        int cpx = u32le(body, 16), cpy = u32le(body, 20), cpz = u32le(body, 24);
+        int cax = u32le(body, 28), cay = u32le(body, 32), caz = u32le(body, 36);
+
+        String id = uuid12();
+        byte[] blob = new byte[bodySize];
+        System.arraycopy(body, 40, blob, 0, bodySize);
+        writeFileBytes(new File(autobuildsDir, id + ".bin"), blob);
+
+        boolean hasThumb = false;
+        String thumbExt = "";
+        if (thumbSize > 0) {
+            byte[] thumb = new byte[thumbSize];
+            System.arraycopy(body, 40 + bodySize, thumb, 0, thumbSize);
+            boolean isPng = thumbSize >= 4 && (thumb[0] & 0xFF) == 0x89 && thumb[1] == 'P' && thumb[2] == 'N' && thumb[3] == 'G';
+            thumbExt = isPng ? "png" : "jpg";
+            writeFileBytes(new File(autobuildsDir, id + "." + thumbExt), thumb);
+            hasThumb = true;
+        }
+        synchronized (lock) {
+            int num = autobuilds.length() + 1;
+            JSONObject rec = new JSONObject();
+            rec.put("id", id);
+            rec.put("name", "Autobuild #" + num);
+            rec.put("parts", "Binary blueprint (" + bodySize + " B)");
+            rec.put("cost", 0);
+            rec.put("notes", "");
+            rec.put("body_size", bodySize);
+            rec.put("has_blob", true);
+            rec.put("has_thumb", hasThumb);
+            rec.put("thumb_ext", thumbExt);
+            JSONArray cpos = new JSONArray();
+            cpos.put(cpx & 0xFFFFFFFFL); cpos.put(cpy & 0xFFFFFFFFL); cpos.put(cpz & 0xFFFFFFFFL);
+            JSONArray cat = new JSONArray();
+            cat.put(cax & 0xFFFFFFFFL); cat.put(cay & 0xFFFFFFFFL); cat.put(caz & 0xFFFFFFFFL);
+            rec.put("camera_pos_u32", cpos);
+            rec.put("camera_at_u32", cat);
+            rec.put("will_receive", false);
+            rec.put("source", "game");
+            rec.put("created_at", nowIso());
+            autobuilds = prepend(autobuilds, rec);
+            sharingRev++;
+            writeJsonArrayFile(new File(dataDir, "autobuilds.json"), autobuilds);
+        }
+        return id;
+    }
+
+    private byte[] bridgeCombineGetBlob(String id) throws Exception {
+        File f = new File(autobuildsDir, id + ".bin");
+        if (!f.isFile()) return null;
+        int[] cpos = {0, 0, 0};
+        int[] cat = {0, 0, 0};
+        synchronized (lock) {
+            for (int i = 0; i < autobuilds.length(); i++) {
+                JSONObject ab = autobuilds.getJSONObject(i);
+                if (id.equals(ab.optString("id"))) {
+                    JSONArray p = ab.optJSONArray("camera_pos_u32");
+                    JSONArray a = ab.optJSONArray("camera_at_u32");
+                    if (p != null && p.length() >= 3) {
+                        cpos[0] = (int) p.optLong(0); cpos[1] = (int) p.optLong(1); cpos[2] = (int) p.optLong(2);
+                    }
+                    if (a != null && a.length() >= 3) {
+                        cat[0] = (int) a.optLong(0); cat[1] = (int) a.optLong(1); cat[2] = (int) a.optLong(2);
+                    }
+                    break;
+                }
+            }
+        }
+        byte[] bodyBytes = readFileBytes(f);
+        byte[] out = new byte[32 + bodyBytes.length];
+        out[0] = 'Z'; out[1] = 'C'; out[2] = 'M'; out[3] = 'B';
+        putU32le(out, 4, bodyBytes.length);
+        putU32le(out, 8, cpos[0]); putU32le(out, 12, cpos[1]); putU32le(out, 16, cpos[2]);
+        putU32le(out, 20, cat[0]); putU32le(out, 24, cat[1]); putU32le(out, 28, cat[2]);
+        System.arraycopy(bodyBytes, 0, out, 32, bodyBytes.length);
+        return out;
+    }
+
+    private static void putU32le(byte[] b, int off, int v) {
+        b[off] = (byte) (v & 0xFF);
+        b[off + 1] = (byte) ((v >>> 8) & 0xFF);
+        b[off + 2] = (byte) ((v >>> 16) & 0xFF);
+        b[off + 3] = (byte) ((v >>> 24) & 0xFF);
+    }
+
+    private String bridgePhotoCreate(byte[] body) throws Exception {
+        if (body.length < 20 || body[0] != 'Z' || body[1] != 'P' || body[2] != 'H' || body[3] != 'O') return null;
+        int imgLen = u32le(body, 4);
+        int width = u32le(body, 8);
+        int height = u32le(body, 12);
+        int capturedOffset = u32le(body, 16);
+        if (imgLen <= 0 || 20 + imgLen > body.length) return null;
+        byte[] img = new byte[imgLen];
+        System.arraycopy(body, 20, img, 0, imgLen);
+        boolean isPng = imgLen >= 4 && (img[0] & 0xFF) == 0x89 && img[1] == 'P' && img[2] == 'N' && img[3] == 'G';
+        String ext = isPng ? "png" : "jpg";
+        String id = uuid12();
+        writeFileBytes(new File(photosDir, id + "." + ext), img);
+        synchronized (lock) {
+            int num = photos.length() + 1;
+            JSONObject rec = new JSONObject();
+            rec.put("id", id);
+            rec.put("name", "Photo #" + num);
+            rec.put("width", width);
+            rec.put("height", height);
+            rec.put("image_size", imgLen);
+            rec.put("captured_offset", capturedOffset);
+            rec.put("ext", ext);
+            rec.put("source", "game");
+            rec.put("created_at", nowIso());
+            photos = prepend(photos, rec);
+            sharingRev++;
+            writeJsonArrayFile(new File(dataDir, "photos.json"), photos);
+        }
+        return id;
+    }
+
+    private JSONObject enrichItem(JSONObject it) throws Exception {
+        JSONObject out = new JSONObject(it.toString());
+        String iid = out.optString("item_id", "");
+        if (!iid.isEmpty() && (out.optString("name", "").isEmpty() || iid.equals(out.optString("name", "")))) {
+            out.put("name", displayName(iid));
+        }
+        String aid = out.optString("attached_id", "");
+        if (!aid.isEmpty() && out.optString("attached_name", "").isEmpty()) {
+            out.put("attached_name", displayName(aid));
+        }
+        return out;
+    }
+
+    private String displayName(String id) {
+        return actorNames.getOrDefault(id, id);
+    }
+
+    private static String inferCategory(String id) {
+        if (id.startsWith("Weapon_Bow")) return "Bow";
+        if (id.startsWith("Weapon_Shield")) return "Shield";
+        if (id.startsWith("Weapon_")) return "Weapon";
+        if (id.startsWith("Armor_")) return "Armor";
+        return "Material";
+    }
+
+    private static int u32le(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8) | ((b[off + 2] & 0xFF) << 16) | ((b[off + 3] & 0xFF) << 24);
+    }
+
+    private static int parseIntSafe(String s, int def) {
+        try { return Integer.parseInt(s.trim()); } catch (Exception e) { return def; }
+    }
+
+    private static String sanitizeId(String id) {
+        return id.replaceAll("[^a-zA-Z0-9_-]", "");
+    }
+
+    private static String uuid12() {
+        return UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    }
+
+    private static String randomHex(int numBytes) {
+        byte[] b = new byte[numBytes];
+        new SecureRandom().nextBytes(b);
+        StringBuilder sb = new StringBuilder(numBytes * 2);
+        for (byte x : b) sb.append(String.format("%02x", x & 0xFF));
+        return sb.toString();
+    }
+
+    private static boolean constantTimeEq(String a, String b) {
+        if (a == null || b == null || a.length() != b.length()) return false;
+        int diff = 0;
+        for (int i = 0; i < a.length(); i++) diff |= a.charAt(i) ^ b.charAt(i);
+        return diff == 0;
+    }
+
+    private static String nowIso() {
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(new Date());
+    }
+
+    private void startPairBeacon() {
+        if (pool == null) return;
+        pool.execute(() -> {
+            try (DatagramSocket bs = new DatagramSocket()) {
+                bs.setBroadcast(true);
+                while (running && System.currentTimeMillis() < switchPairExpiresMs) {
+                    String ip = getLanIp();
+                    String payload = "ZNPAIR\nhost=" + ip
+                            + "\nport=" + UDP_PORT
+                            + "\nhttp_port=" + HTTP_PORT
+                            + "\ntoken=" + bridgeToken + "\n";
+                    byte[] data = payload.getBytes(StandardCharsets.UTF_8);
+                    for (InetAddress bcast : getBroadcastAddresses()) {
+                        try {
+                            bs.send(new DatagramPacket(data, data.length, bcast, PAIR_BEACON_PORT));
+                        } catch (Exception ignored) {}
+                    }
+                    try {
+                        bs.send(new DatagramPacket(data, data.length, InetAddress.getByName("255.255.255.255"), PAIR_BEACON_PORT));
+                    } catch (Exception ignored) {}
+                    Thread.sleep(1000);
+                }
+            } catch (Exception e) {
+                Log.d(TAG, "Pair beacon stopped: " + e.getMessage());
+            }
+        });
+    }
+
+    private static List<InetAddress> getBroadcastAddresses() {
+        List<InetAddress> out = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface ni = ifaces.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                    InetAddress b = ia.getBroadcast();
+                    if (b instanceof Inet4Address) out.add(b);
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    public static String getLanIp() {
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface ni = ifaces.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        return addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return "127.0.0.1";
+    }
+
+    private static JSONArray prepend(JSONArray arr, JSONObject item) throws Exception {
+        JSONArray next = new JSONArray();
+        next.put(item);
+        for (int i = 0; i < arr.length(); i++) next.put(arr.get(i));
+        return next;
+    }
+
+    private static JSONArray removeById(JSONArray arr, String id) throws Exception {
+        JSONArray next = new JSONArray();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.getJSONObject(i);
+            if (!id.equals(o.optString("id"))) next.put(o);
+        }
+        return next;
+    }
+
+    private byte[] readAsset(String path) throws IOException {
+        try (InputStream is = assets.open(path)) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int r;
+            while ((r = is.read(buf)) > 0) baos.write(buf, 0, r);
+            return baos.toByteArray();
+        }
+    }
+
+    private static byte[] readFileBytes(File f) throws IOException {
+        try (FileInputStream fis = new FileInputStream(f)) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int r;
+            while ((r = fis.read(buf)) > 0) baos.write(buf, 0, r);
+            return baos.toByteArray();
+        }
+    }
+
+    private static void writeFileBytes(File f, byte[] data) throws IOException {
+        File p = f.getParentFile();
+        if (p != null) p.mkdirs();
+        try (FileOutputStream fos = new FileOutputStream(f)) {
+            fos.write(data);
+        }
+    }
+
+    private static JSONArray readJsonArrayFile(File f) {
+        if (!f.isFile()) return new JSONArray();
+        try {
+            return new JSONArray(new String(readFileBytes(f), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private static void writeJsonArrayFile(File f, JSONArray arr) {
+        try {
+            writeFileBytes(f, arr.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ignored) {}
+    }
+
+    private static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') break;
+            if (b != '\r') baos.write(b);
+        }
+        if (b == -1 && baos.size() == 0) return null;
+        return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] readExact(InputStream in, int len) throws IOException {
+        byte[] buf = new byte[len];
+        int off = 0;
+        while (off < len) {
+            int r = in.read(buf, off, len - off);
+            if (r < 0) break;
+            off += r;
+        }
+        if (off == len) return buf;
+        byte[] trimmed = new byte[off];
+        System.arraycopy(buf, 0, trimmed, 0, off);
+        return trimmed;
+    }
+
+    private static void sendJson(OutputStream out, int code, String json) throws IOException {
+        sendResponse(out, code, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8), null);
+    }
+
+    private static void sendText(OutputStream out, int code, String text) throws IOException {
+        sendResponse(out, code, "text/plain; charset=utf-8", text.getBytes(StandardCharsets.UTF_8), null);
+    }
+
+    private static void sendResponse(OutputStream out, int code, String ctype, byte[] body, Map<String, String> extra) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 ").append(code).append(code == 200 ? " OK" : " Status").append("\r\n");
+        sb.append("Content-Type: ").append(ctype).append("\r\n");
+        sb.append("Content-Length: ").append(body.length).append("\r\n");
+        sb.append("Cache-Control: no-store\r\n");
+        sb.append("Connection: close\r\n");
+        if (extra != null) {
+            for (Map.Entry<String, String> e : extra.entrySet()) {
+                sb.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
+            }
+        }
+        sb.append("\r\n");
+        out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+        if (body.length > 0) out.write(body);
+        out.flush();
+    }
+
+    private static String guessMime(String path) {
+        if (path.endsWith(".html")) return "text/html; charset=utf-8";
+        if (path.endsWith(".css")) return "text/css; charset=utf-8";
+        if (path.endsWith(".js")) return "application/javascript; charset=utf-8";
+        if (path.endsWith(".json")) return "application/json; charset=utf-8";
+        if (path.endsWith(".svg")) return "image/svg+xml";
+        if (path.endsWith(".png")) return "image/png";
+        if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
+        if (path.endsWith(".webp")) return "image/webp";
+        return "application/octet-stream";
+    }
+}

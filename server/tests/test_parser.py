@@ -1,0 +1,108 @@
+"""Unit tests for save_parser.py using synthetic progress.sav and JKSV .zip buffers."""
+from __future__ import annotations
+
+import io
+import struct
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import save_parser  # noqa: E402
+
+
+def build_synthetic_save(
+    entries: list[tuple[int, int]],
+    guids: list[int],
+    player_pos: tuple[float, float, float] | None = None,
+    version_id: int = 143,
+) -> bytes:
+    """Build a valid minimal TotK progress.sav binary for testing."""
+    buf = bytearray(0x28)
+    struct.pack_into("<II", buf, 0, save_parser.HEADER_MAGIC, version_id)
+
+    # Reserve space for hash table + SaveTypeHash + player vec3 + guid array
+    num_entries = len(entries) + (1 if player_pos else 0) + 1
+    table_end = save_parser.TABLE_START + num_entries * 8
+    pos_off = table_end
+    guid_off = pos_off + (12 if player_pos else 0)
+
+    for h, v in entries:
+        buf.extend(struct.pack("<II", h, v))
+    if player_pos:
+        buf.extend(struct.pack("<II", save_parser.SAVE_POS_HASH, pos_off))
+    buf.extend(struct.pack("<II", save_parser.SAVE_TYPE_HASH, guid_off))
+
+    assert len(buf) == pos_off
+    if player_pos:
+        buf.extend(struct.pack("<3f", *player_pos))
+    assert len(buf) == guid_off
+    for g in guids:
+        buf.extend(struct.pack("<Q", g))
+    buf.extend(struct.pack("<Q", 0))
+    return bytes(buf)
+
+
+def test_parse_raw_and_zip() -> None:
+    items = save_parser.load_items(ROOT / "data" / "items.json")
+    assert len(items) > 2000, f"expected >2000 items, got {len(items)}"
+
+    shrine = next(x for x in items if x["cat"] == "shrine")
+    shrine_open = [x for x in items if x["cat"] == "shrine"][1]
+    lightroot = next(x for x in items if x["cat"] == "lightroot")
+    korok_h = next(x for x in items if x["cat"] == "hidden_korok")
+    korok_c = next(x for x in items if x["cat"] == "carry_korok")
+    sages_will = next(x for x in items if x["cat"] == "sages_will")
+    addison = next(x for x in items if x["cat"] == "addison_sign")
+
+    raw = build_synthetic_save(
+        entries=[
+            (save_parser.PLAYTIME_HASH, 3661),
+            (save_parser.RUPEE_HASH, 4200),
+            (shrine["hash"], save_parser.STATUS_CLEAR),
+            (shrine_open["hash"], save_parser.STATUS_OPEN),
+            (lightroot["hash"], save_parser.STATUS_OPEN),
+            (korok_h["hash"], 1),
+            (korok_c["hash"], save_parser.STATUS_CLEAR),
+        ],
+        guids=[int(sages_will["guid"]), int(addison["guid"])],
+        player_pos=(-298.85, 123.9, -142.85),
+    )
+
+    res = save_parser.parse_save_bytes(raw, items)
+    assert res["loaded"] is True
+    assert res["stats"]["playtime_sec"] == 3661
+    assert res["stats"]["rupees"] == 4200
+    assert res["stats"]["korok_seeds"] == 3  # 1 hidden + 2 carry
+    assert res["categories"]["shrine"]["done"] == 1
+    assert res["categories"]["shrine"]["discovered"] == 1
+    assert res["categories"]["lightroot"]["done"] == 1
+    assert res["categories"]["sages_will"]["done"] == 1
+    assert res["categories"]["addison_sign"]["done"] == 1
+    assert res["player"] == {"x": -298.9, "y": 123.9, "z": -142.9, "layer": "surface"}
+    assert shrine["id"] in res["done_ids"]
+    assert shrine_open["id"] in res["discovered_ids"]
+
+    # Verify JKSV .zip extraction selects slot_00/progress.sav
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        zf.writestr("slot_01/progress.sav", build_synthetic_save([], []))
+        zf.writestr("slot_00/progress.sav", raw)
+    zres = save_parser.parse_save_bytes(zbuf.getvalue(), items)
+    assert zres["source_entry"] == "slot_00/progress.sav"
+    assert zres["stats"]["korok_seeds"] == 3
+    assert zres["categories"]["shrine"]["done"] == 1
+
+    # Verify empty summary matches totals
+    empty = save_parser.empty_summary(items)
+    assert empty["loaded"] is False
+    assert empty["stats"]["korok_seeds_total"] == 1000
+    assert empty["categories"]["shrine"]["total"] == 152
+    assert empty["categories"]["lightroot"]["total"] == 120
+    print("All save_parser tests passed.")
+
+
+if __name__ == "__main__":
+    test_parse_raw_and_zip()

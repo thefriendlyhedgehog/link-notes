@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1116" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Link Notes — TOTK Companion</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icons/shrine.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="on-home">
+    <!-- Top Header Bar -->
+    <header class="topbar">
+      <button class="brand brand-btn" id="btn-home" title="Link Notes Home">
+        <span class="brand-crest" aria-hidden="true">◇</span>
+        <div>
+          <div class="brand-title">LINK NOTES</div>
+          <div class="brand-sub" id="save-status-line">No save loaded • Local Companion</div>
+        </div>
+      </button>
+      <div class="topbar-right">
+        <div class="live-pill" id="live-pill" title="Switch 2 game connection status"><span class="live-dot" aria-hidden="true"></span><span id="live-pill-text">Standby</span></div>
+        <div class="topbar-pct" id="topbar-pct" title="Map 100% Completion">0.00%</div>
+        <button class="icon-btn settings-gear-btn" id="btn-settings" title="Settings &amp; Bridge" aria-label="Settings">⚙</button>
+      </div>
+    </header>
+
+    <!-- Main Tab Views -->
+    <main class="views">
+      <!-- 0. HOME LAUNCHER (Link Notes Grid) -->
+      <section id="view-home" class="view active">
+        <div class="home-shell">
+          <div class="home-title-bar">
+            <div class="title-switcher" role="tablist" aria-label="Game Title">
+              <button class="title-chip active" data-game="totk">TOTK</button>
+              <button class="title-chip" data-game="botw" title="Planned">BOTW</button>
+              <button class="title-chip" data-game="oot" title="Planned">OOT</button>
+            </div>
+            <span class="home-status-hint" id="home-bridge-hint">Local Bridge Ready</span>
+          </div>
+
+          <div class="home-hero">
+            <div class="home-hero-kicker">THE LEGEND OF ZELDA</div>
+            <div class="home-hero-title">TEARS OF THE KINGDOM</div>
+            <div class="home-hero-badge">Nintendo Switch 2 Edition</div>
+          </div>
+
+          <div class="launcher-grid">
+            <button class="launcher-tile tile-map" data-go-tab="nav">
+              <span class="tile-icon">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <path d="M4 18Q18 12 30 22T60 16M4 42Q20 34 36 44T60 38M18 4Q24 22 14 40T22 60M46 4Q38 24 48 42T42 60" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.4"/>
+                  <polygon points="44,17 20,30 30,34 34,44" fill="#fff3b8" stroke="#d9b468" stroke-width="1.4" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <span class="tile-label">Navigation</span>
+            </button>
+            <button class="launcher-tile tile-data" data-go-tab="data">
+              <span class="tile-icon">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <path d="M2 16Q18 26 32 14T62 24M2 46Q20 34 38 48T62 38M18 2Q28 20 14 38T26 62M46 2Q36 20 50 40T40 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
+                  <circle cx="32" cy="32" r="18" fill="rgba(26,22,14,0.72)" stroke="#f2d58b" stroke-width="2"/>
+                  <polygon points="32,19 38,29 26,29" fill="#fff1b0"/>
+                  <polygon points="26,30 32,40 20,40" fill="#fff1b0"/>
+                  <polygon points="38,30 44,40 32,40" fill="#fff1b0"/>
+                </svg>
+              </span>
+              <span class="tile-label">My Play Data</span>
+            </button>
+            <button class="launcher-tile tile-voice" data-go-tab="data" data-scroll="voice-memories-card">
+              <span class="tile-icon">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <path d="M2 14Q16 24 30 12T62 22M4 48Q22 36 38 46T62 36M14 2Q26 18 16 38T28 62M48 2Q36 20 50 38T38 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
+                  <circle cx="32" cy="32" r="20" stroke="#f2d58b" stroke-opacity="0.45" stroke-width="1.4" stroke-dasharray="10 6"/>
+                  <circle cx="32" cy="32" r="14" stroke="#f2d58b" stroke-width="2" fill="rgba(242,213,139,0.12)"/>
+                  <path d="M32 22c-3.5 5-6 8.2-6 11.4a6 6 0 0 0 12 0C38 30.2 35.5 27 32 22z" fill="#fff1b0" stroke="#c89e46" stroke-width="1.2"/>
+                </svg>
+              </span>
+              <span class="tile-label">Voice Memories</span>
+            </button>
+            <button class="launcher-tile tile-item" data-go-tab="sharing" data-scroll="itembox-list">
+              <span class="tile-icon">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <path d="M2 22Q14 10 28 20T62 14M2 46Q18 54 34 40T62 48M20 2Q12 22 24 36T16 62M44 2Q54 20 40 38T50 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
+                  <!-- Apple + leaf -->
+                  <path d="M22.5 24c-5.2 0-8.5 4.2-8.5 9.8 0 6.5 4.4 12.2 8.6 12.2 1.8 0 2.7-.8 3.9-.8s2.1.8 3.9.8c4.2 0 8.6-5.7 8.6-12.2 0-5.6-3.3-9.8-8.5-9.8-1.9 0-3 .8-4 .8s-2.1-.8-4-.8z" fill="#fff1b0" stroke="#c89e46" stroke-width="1.4"/>
+                  <path d="M26.5 23.5c0-3.2 1.6-6 4.4-7.2" stroke="#f2d58b" stroke-width="2" stroke-linecap="round"/>
+                  <path d="M27 20c-3.2-.6-5.5-2.2-6.2-4.6 2.8-.2 5.2 1.2 6.2 4.6z" fill="#f2d58b"/>
+                  <!-- Broadsword -->
+                  <path d="M48 16l3.5 3.5-14 14-4.5 1 1-4.5 14-14z" fill="#fff3b8" stroke="#6c5124" stroke-width="1.3" stroke-linejoin="round"/>
+                  <path d="M31.5 29.5l5 5M29 36.5l3-3" stroke="#f2d58b" stroke-width="2.2" stroke-linecap="round"/>
+                  <!-- QR badge -->
+                  <rect x="40" y="40" width="13" height="13" rx="2" fill="rgba(26,22,14,0.85)" stroke="#f2d58b" stroke-width="1.5"/>
+                  <rect x="42.5" y="42.5" width="3.2" height="3.2" fill="#fff3b8"/>
+                  <rect x="47.3" y="42.5" width="3.2" height="3.2" fill="#fff3b8"/>
+                  <rect x="42.5" y="47.3" width="3.2" height="3.2" fill="#fff3b8"/>
+                  <rect x="47.3" y="47.3" width="2.2" height="2.2" fill="#4ce3c6"/>
+                </svg>
+              </span>
+              <span class="tile-label">Item Sharing</span>
+            </button>
+            <button class="launcher-tile tile-build" data-go-tab="sharing" data-scroll="autobuild-list">
+              <span class="tile-icon">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <path d="M2 16Q20 26 36 14T62 24M2 42Q16 32 32 48T62 38M16 2Q28 18 14 36T26 62M48 2Q36 22 52 40T40 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
+                  <image href="/icons/autobuild.png" x="7" y="7" width="50" height="50" preserveAspectRatio="xMidYMid meet"/>
+                </svg>
+              </span>
+              <span class="tile-label">Autobuild Sharing</span>
+            </button>
+            <button class="launcher-tile tile-photo" data-go-tab="sharing" data-scroll="photo-grid">
+              <span class="tile-icon">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <path d="M2 18Q18 8 34 20T62 14M2 46Q16 54 32 42T62 50M16 2Q26 22 14 40T24 62M48 2Q38 20 50 42T42 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
+                  <!-- TOTK Purah Pad Camera icon -->
+                  <path d="M23 19h18l3 5h6a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H14a4 4 0 0 1-4-4V28a4 4 0 0 1 4-4h6l3-5z" fill="#fff1b0" stroke="#c89e46" stroke-width="1.5" stroke-linejoin="round"/>
+                  <circle cx="32" cy="36" r="9.5" fill="#342c1b" stroke="#c89e46" stroke-width="1.4"/>
+                  <circle cx="32" cy="36" r="5.5" fill="#4ce3c6" fill-opacity="0.35" stroke="#fff3b8" stroke-width="1.6"/>
+                  <circle cx="46" cy="29" r="2" fill="#342c1b"/>
+                </svg>
+              </span>
+              <span class="tile-label">Photo Studio</span>
+            </button>
+            <button class="launcher-tile tile-notes" data-go-tab="notes">
+              <span class="tile-icon">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <path d="M2 24Q16 14 32 22T62 12M2 48Q20 38 36 50T62 42M22 2Q14 20 26 40T18 62M46 2Q54 22 42 40T50 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
+                  <path d="M32 13c-8 0-14 6-14 13.5C18 37 32 51 32 51s14-14 14-24.5C46 19 40 13 32 13z" fill="rgba(76,227,198,0.22)" stroke="#f2d58b" stroke-width="2.2"/>
+                  <polygon points="32,20 38,27 32,34 26,27" fill="#4ce3c6"/>
+                </svg>
+              </span>
+              <span class="tile-label">Map Notes</span>
+            </button>
+          </div>
+          <div id="home-title-toast" class="home-toast hidden"></div>
+        </div>
+      </section>
+
+      <!-- 1. NAVIGATION TAB -->
+      <section id="view-nav" class="view">
+        <div id="map"></div>
+
+        <!-- Active Navigation HUD -->
+        <div id="nav-hud" class="nav-hud hidden">
+          <div class="nav-hud-arrow" id="nav-hud-arrow">↑</div>
+          <div class="nav-hud-info">
+            <div class="nav-hud-label">NAVIGATING TO</div>
+            <div class="nav-hud-name" id="nav-hud-name">—</div>
+            <div class="nav-hud-meta" id="nav-hud-meta">0 m • Surface</div>
+          </div>
+          <button class="icon-btn" id="btn-voice" title="Toggle Voice Guidance">🔇</button>
+          <button class="icon-btn" id="btn-stop-nav" title="Stop Navigation">✕</button>
+        </div>
+
+        <!-- Live Voice Memory Banner -->
+        <div id="voice-memory-banner" class="voice-memory-banner hidden">
+          <div class="voice-memory-info">
+            <div class="nav-hud-label">VOICE MEMORY ACTIVE</div>
+            <div class="nav-hud-name" id="voice-memory-title">Memory #—</div>
+          </div>
+          <button class="icon-btn" id="btn-dismiss-memory" title="Dismiss">✕</button>
+        </div>
+
+        <!-- Map Top Controls -->
+        <div class="map-controls-top">
+          <div class="search-pill">
+            <span class="search-icon">⌕</span>
+            <input id="map-search" type="search" placeholder="Search shrines, koroks, notes..." autocomplete="off" />
+          </div>
+          <button id="btn-filters" class="pill-btn" title="Category Filters">
+            <span>Filters</span>
+            <span class="badge" id="active-filter-badge">All</span>
+          </button>
+          <button id="btn-hide-done" class="pill-btn toggle-btn" title="Hide Completed Items">
+            Hide Done
+          </button>
+          <button id="btn-spoiler-free" class="pill-btn toggle-btn" title="Spoiler-Free Mode">
+            Spoiler-Free
+          </button>
+        </div>
+
+        <!-- Layer Switcher (Sky / Surface / Depths) -->
+        <div class="layer-rail" role="group" aria-label="Map Layer">
+          <button class="layer-btn" data-layer="sky">
+            <img src="/icons/sky.svg" alt="" />
+            <span>Sky</span>
+          </button>
+          <button class="layer-btn active" data-layer="surface">
+            <img src="/icons/surface.svg" alt="" />
+            <span>Surface</span>
+          </button>
+          <button class="layer-btn" data-layer="depths">
+            <img src="/icons/depths.svg" alt="" />
+            <span>Depths</span>
+          </button>
+        </div>
+
+        <!-- Quick Action Floating Buttons -->
+        <div class="map-actions-bottom">
+          <button id="btn-nearest" class="action-chip gold">Nearest Uncollected</button>
+          <button id="btn-follow" class="action-chip">Follow: Off</button>
+          <button id="btn-drop-note" class="action-chip">+ Note Pin</button>
+          <button id="btn-test-gps" class="action-chip">Test GPS: Off</button>
+        </div>
+
+        <!-- Filter Drawer -->
+        <aside id="filter-drawer" class="drawer hidden">
+          <div class="drawer-head">
+            <h3>Categories & Presets</h3>
+            <button class="icon-btn" id="btn-close-filters">✕</button>
+          </div>
+          <div class="preset-bar">
+            <button class="preset-btn" id="btn-filter-all">All</button>
+            <button class="preset-btn" id="btn-filter-core">100% Map</button>
+            <button class="preset-btn" id="btn-filter-bosses">Boss Medals</button>
+            <button class="preset-btn" id="btn-filter-caves">Caves &amp; Bubbul</button>
+            <button class="preset-btn" id="btn-filter-sky">Sky Islands</button>
+            <button class="preset-btn" id="btn-filter-depths">Depths &amp; Yiga</button>
+            <button class="preset-btn" id="btn-filter-none">None</button>
+          </div>
+          <div id="filter-grid" class="filter-grid"></div>
+        </aside>
+
+        <!-- Custom Note Modal Sheet -->
+        <div id="note-modal" class="detail-sheet hidden">
+          <div class="detail-head">
+            <div class="detail-title-wrap">
+              <span class="detail-cat-pill">New Map Note</span>
+              <h2>Pin Personal Note</h2>
+            </div>
+            <button class="icon-btn" id="btn-close-note-modal">✕</button>
+          </div>
+          <div class="detail-coords" id="note-modal-coords">Surface • X: 0, Z: 0</div>
+          <div class="note-form">
+            <input id="note-title" type="text" placeholder="Title (e.g. Silver Lynel farm, Royal Guard Claymore)" />
+            <select id="note-tag">
+              <option value="Farming">Farming</option>
+              <option value="Weapon">Weapon / Gear</option>
+              <option value="Boss">Boss</option>
+              <option value="Reminder">Reminder</option>
+            </select>
+            <textarea id="note-body" rows="2" placeholder="Optional details..."></textarea>
+          </div>
+          <div class="detail-actions">
+            <button class="btn-primary" id="btn-save-note">Save Map Note</button>
+            <button class="btn-secondary" id="btn-cancel-note">Cancel</button>
+          </div>
+        </div>
+
+        <!-- Marker Detail Bottom Sheet -->
+        <div id="detail-sheet" class="detail-sheet hidden">
+          <div class="detail-head">
+            <div class="detail-title-wrap">
+              <span class="detail-cat-pill" id="detail-cat">Shrine</span>
+              <h2 id="detail-name">Tajikats Shrine</h2>
+            </div>
+            <button class="icon-btn" id="btn-close-detail">✕</button>
+          </div>
+          <div class="detail-coords" id="detail-coords">Surface • X: 0, Y: 0, Z: 0</div>
+          <div class="detail-body hidden" id="detail-body"></div>
+          <div class="detail-actions">
+            <button class="btn-primary" id="btn-detail-navigate">Navigate Here</button>
+            <button class="btn-secondary" id="btn-detail-toggle">Mark Complete</button>
+            <button class="btn-danger hidden" id="btn-detail-delete">Delete</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. NOTES & CHECKLIST TAB -->
+      <section id="view-notes" class="view scrollable">
+        <div class="page-pad">
+          <div class="subtabs">
+            <button class="subtab-btn active" data-subtab="my-notes">My Map Notes</button>
+            <button class="subtab-btn" data-subtab="checklist">100% Checklist</button>
+          </div>
+
+          <!-- Sub-tab: My Map Notes -->
+          <div id="subtab-my-notes">
+            <div class="sync-card">
+              <h3>Personal Hyrule Notes</h3>
+              <p class="muted">
+                Tap <strong>+ Note Pin</strong> on the map to pin farming spots, weapon respawns,
+                or reminders anywhere in Sky, Surface, or Depths.
+              </p>
+            </div>
+            <div id="notes-list" class="checklist-list"></div>
+          </div>
+
+          <!-- Sub-tab: 100% Checklist -->
+          <div id="subtab-checklist" class="hidden">
+            <div class="checklist-controls">
+              <input id="checklist-search" type="search" placeholder="Filter checklist by name or region..." />
+              <select id="checklist-cat"></select>
+              <select id="checklist-layer">
+                <option value="all">All Layers</option>
+                <option value="surface">Surface</option>
+                <option value="sky">Sky</option>
+                <option value="depths">Depths</option>
+              </select>
+              <select id="checklist-status">
+                <option value="todo">Remaining</option>
+                <option value="done">Completed</option>
+                <option value="all">All Items</option>
+              </select>
+            </div>
+            <div class="checklist-summary" id="checklist-summary">0 items</div>
+            <div id="checklist-list" class="checklist-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. MY PLAY DATA TAB -->
+      <section id="view-data" class="view scrollable">
+        <div class="page-pad">
+          <div class="hero-card">
+            <div class="ring-wrap">
+              <svg class="ring-svg" viewBox="0 0 120 120">
+                <circle class="ring-bg" cx="60" cy="60" r="52" />
+                <circle class="ring-fg" id="ring-fg" cx="60" cy="60" r="52" />
+              </svg>
+              <div class="ring-center">
+                <div class="ring-pct" id="data-map-pct">0.00%</div>
+                <div class="ring-sub">MAP 100%</div>
+              </div>
+            </div>
+            <div class="hero-stats">
+              <div class="stat-box">
+                <div class="stat-val" id="stat-koroks">0 / 1000</div>
+                <div class="stat-lbl">Korok Seeds</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-val" id="stat-shrines">0 / 152</div>
+                <div class="stat-lbl">Shrines</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-val" id="stat-lightroots">0 / 120</div>
+                <div class="stat-lbl">Lightroots</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-val" id="stat-playtime">0h 00m</div>
+                <div class="stat-lbl">Play Time</div>
+              </div>
+            </div>
+          </div>
+
+          <h3 class="section-title">Link Notes Medals</h3>
+          <div id="medals-grid" class="medals-grid"></div>
+
+          <h3 class="section-title">Voice Memories &amp; Lore Spots</h3>
+          <div id="voice-memories-card" class="sync-card">
+            <p class="muted" id="voice-memory-status">
+              Quick tracker for Switch 2 Edition Voice Memories across Sky, Surface, and Depths.
+              Live triggers from the in-game bridge highlight here when activated.
+            </p>
+            <div id="voice-memories-list" class="voice-grid"></div>
+          </div>
+
+          <h3 class="section-title">Category Breakdown</h3>
+          <div id="category-bars" class="category-bars"></div>
+        </div>
+      </section>
+
+      <!-- 4. SHARING TAB -->
+      <section id="view-sharing" class="view scrollable">
+        <div class="page-pad">
+          <div class="sync-card">
+            <h3>Local Item Box</h3>
+            <p class="muted">Items deposited from TOTK appear here automatically. Tap <strong>Send to Switch 2</strong> to withdraw them in-game.</p>
+            <div id="cheater-spawner" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border-soft);">
+              <div style="font-size:11px;letter-spacing:0.1em;color:var(--gold-bright);margin-bottom:6px;font-weight:700;">CHEATER MODE — SPAWN ANY ITEM</div>
+              <div class="inline-form">
+                <input id="ib-name" type="text" list="actor-datalist" placeholder="Search item name (e.g. Savage Lynel Bow, Diamond)" />
+                <input id="ib-attached" type="text" list="actor-datalist" placeholder="Fused attachment (optional)" />
+                <select id="ib-cat">
+                  <option value="Weapon">Weapon</option>
+                  <option value="Bow">Bow</option>
+                  <option value="Shield">Shield</option>
+                  <option value="Armor">Armor</option>
+                  <option value="Food">Food</option>
+                  <option value="Material">Material</option>
+                </select>
+                <input id="ib-qty" type="number" min="1" value="1" />
+                <input id="ib-bonus" type="text" placeholder="Modifier (e.g. Attack +10)" />
+                <button id="btn-ib-add" class="btn-primary">Give Item</button>
+              </div>
+              <datalist id="actor-datalist"></datalist>
+            </div>
+            <div id="itembox-list" class="checklist-list" style="margin-top:10px"></div>
+          </div>
+
+          <div class="sync-card">
+            <h3>Autobuild Blueprints</h3>
+            <p class="muted">Save your favorite Zonai contraption recipes, Zonaite costs, and notes.</p>
+            <div class="inline-form">
+              <input id="ab-name" type="text" placeholder="Blueprint (e.g. Hoverbike MK2)" />
+              <input id="ab-cost" type="number" min="0" value="9" placeholder="Zonaite" />
+              <input id="ab-parts" type="text" placeholder="Parts (2x Fan, 1x Control Stick)" />
+              <button id="btn-ab-add" class="btn-primary">Save Build</button>
+            </div>
+            <div id="autobuild-list" class="checklist-list" style="margin-top:10px"></div>
+          </div>
+
+          <div class="sync-card">
+            <h3>Photo Studio Album</h3>
+            <p class="muted">Photos uploaded from TOTK's in-game ZELDA NOTES album appear here automatically.</p>
+            <div id="photo-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;margin-top:10px"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. SETTINGS & BRIDGE VIEW -->
+      <section id="view-sync" class="view scrollable">
+        <div class="page-pad">
+          <div class="sync-card">
+            <h3>App Settings</h3>
+            <label class="setting-toggle-row">
+              <div>
+                <div style="font-weight:600;color:var(--text);">Cheater Mode (Item Spawner)</div>
+                <div class="muted" style="font-size:12px;">Unlock spawning any TOTK weapon, bow, shield, or material into Item Sharing.</div>
+              </div>
+              <input id="toggle-cheater" type="checkbox" class="toggle-checkbox" />
+            </label>
+          </div>
+
+          <div class="sync-card">
+            <h3>Switch 2 In-Game Bridge (<code>porter-s2-bridge</code>)</h3>
+            <p class="muted" id="live-status-text">
+              Listening on UDP for live Link coordinates from TOTK's in-game ZELDA NOTES module.
+            </p>
+            <div class="live-coords-box" id="live-coords-box">X: — • Y: — • Z: — • Packets: 0</div>
+            <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button id="btn-pair-switch" class="btn-primary">Pair Switch 2 (Zero-Config)</button>
+              <button id="btn-pair-code" class="btn-secondary">Pair Web Browser</button>
+              <button id="btn-sync-help" class="btn-secondary" title="How Pairing & Sync Works">? Guide</button>
+              <span id="pair-code-display" class="muted"></span>
+            </div>
+            <div id="switch-pair-status" class="status-msg"></div>
+            <pre class="ini-box" id="ini-snippet">host=127.0.0.1
+port=8766</pre>
+          </div>
+
+          <div class="sync-card">
+            <h3>Switch 2 Save Sync (Read-Only FTP)</h3>
+            <p class="muted">
+              Pulls your latest Tears of the Kingdom JKSV backup or <code>progress.sav</code>
+              from Sphaira FTP without writing anything to the console.
+            </p>
+            <div class="ftp-form">
+              <label>
+                <span>Switch 2 IP</span>
+                <input id="ftp-host" type="text" value="10.100.100.121" />
+              </label>
+              <label>
+                <span>Port</span>
+                <input id="ftp-port" type="number" value="5000" />
+              </label>
+            </div>
+            <button id="btn-ftp-sync" class="btn-primary full-width">
+              Pull Save from Switch 2 (FTP)
+            </button>
+            <div id="ftp-msg" class="status-msg"></div>
+          </div>
+
+          <div class="sync-card">
+            <h3>Upload Save File</h3>
+            <p class="muted">
+              Drop a raw <code>progress.sav</code> or a JKSV <code>.zip</code> backup from your Mac or phone.
+            </p>
+            <label id="drop-zone" class="drop-zone">
+              <input id="file-input" type="file" accept=".sav,.zip" hidden />
+              <div class="drop-title">Tap to select or drop <code>progress.sav</code> / <code>.zip</code></div>
+              <div class="drop-sub">Parsed locally on your Mac server</div>
+            </label>
+            <div id="upload-msg" class="status-msg"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- First-Run Onboarding & Zero-Config Pairing Wizard -->
+    <div id="onboarding-modal" class="photo-modal hidden" role="dialog" aria-modal="true">
+      <div class="photo-modal-card" style="text-align:center;gap:12px;max-width:420px;padding:20px;">
+        <div style="font-size:11px;letter-spacing:0.22em;color:var(--cyan);font-weight:700;">FIRST-TIME SETUP</div>
+        <h2 style="margin:0;color:var(--gold-bright);font-size:20px;letter-spacing:0.08em;">Connect Your Switch 2</h2>
+        <div style="text-align:left;font-size:13px;line-height:1.55;color:var(--text);background:rgba(0,0,0,0.22);border:1px solid var(--border-soft);border-radius:12px;padding:12px 14px;">
+          <div style="margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(240,110,110,0.14);border:1px solid rgba(240,110,110,0.5);font-size:12px;line-height:1.45;">
+            <strong style="color:#ff8a8a;">⚠ IMPORTANT — 90DNS REQUIRED:</strong><br/>
+            Make sure <strong>90DNS</strong> (or Nintendo server blocking) is properly enabled on your Wi-Fi <em>before</em> connecting. Without it, a firmware <strong>supernag</strong> will cause you to lose access to your Kaihen entry method.
+            <a href="https://nh-server.github.io/switch-guide/extras/blocking_nintendo/" target="_blank" rel="noopener" style="color:var(--gold-bright);text-decoration:underline;display:inline-block;margin-top:4px;">More info on 90DNS &amp; blocking Nintendo →</a>
+          </div>
+          <div style="margin-bottom:6px;"><strong style="color:var(--gold-bright);">1.</strong> Connect your Switch 2 (with <strong>90DNS enabled</strong>) and phone to the <strong>same Wi-Fi</strong>.</div>
+          <div style="margin-bottom:6px;"><strong style="color:var(--gold-bright);">2.</strong> Tap <strong>Start Pairing</strong> below (opens a 60-second window).</div>
+          <div><strong style="color:var(--gold-bright);">3.</strong> Launch <strong>Tears of the Kingdom</strong> — pairing &amp; live sync happen automatically.</div>
+        </div>
+        <div id="onboarding-status" class="status-msg" style="min-height:18px;"></div>
+        <div class="photo-modal-actions">
+          <button id="btn-onboard-pair" class="btn-primary">Start Pairing (60s)</button>
+          <button id="btn-onboard-skip" class="btn-secondary">Skip</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sync & Bridge Help Modal -->
+    <div id="sync-help-modal" class="photo-modal hidden" role="dialog" aria-modal="true">
+      <div class="photo-modal-card" style="text-align:left;gap:10px;">
+        <h3 style="margin:0;color:var(--gold-bright);">Sync &amp; Bridge Guide</h3>
+        <div style="font-size:13px;line-height:1.5;color:var(--text);">
+          <p style="margin:6px 0;padding:8px 10px;border-radius:8px;background:rgba(240,110,110,0.14);border:1px solid rgba(240,110,110,0.45);font-size:12px;"><strong style="color:#ff8a8a;">⚠ 90DNS Warning:</strong> Always verify <strong>90DNS</strong> is active on your Switch 2 Wi-Fi before going online — without it, the supernag will block your Kaihen entry method. <a href="https://nh-server.github.io/switch-guide/extras/blocking_nintendo/" target="_blank" rel="noopener" style="color:var(--gold-bright);text-decoration:underline;">More info →</a></p>
+          <p style="margin:6px 0;"><strong>1. First-Time Pairing (Zero-Config):</strong> Tap <em>Pair Switch 2 (Zero-Config)</em> to open a 60-second window, then launch TOTK on Switch 2 (same Wi-Fi). The bridge automatically saves <code>/kaihen/config/link-notes.ini</code> to your SD card and connects — no manual IP editing.</p>
+          <p style="margin:6px 0;"><strong>2. Automatic IP Recovery:</strong> If your phone's Wi-Fi IP changes later, TOTK automatically rediscovers your phone using its saved 256-bit token.</p>
+          <p style="margin:6px 0;"><strong>3. Live Save Sync:</strong> Whenever TOTK saves, your latest <code>progress.sav</code> syncs automatically over LAN to update completion %, medals, and map markers.</p>
+          <p style="margin:6px 0;"><strong>4. Pair Web Browser (Optional):</strong> Generates a one-time 6-digit code so you can also open this app from a PC or tablet browser on your LAN.</p>
+        </div>
+        <div class="photo-modal-actions">
+          <button id="btn-sync-help-close" class="btn-primary">Got it</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Built-in Photo Viewer Modal -->
+    <div id="photo-modal" class="photo-modal hidden" role="dialog" aria-modal="true">
+      <div class="photo-modal-card">
+        <img id="photo-modal-img" src="" alt="TOTK Photo" />
+        <div class="photo-modal-meta" id="photo-modal-meta">Photo</div>
+        <div class="photo-modal-actions">
+          <button id="btn-photo-gallery" class="btn-primary">Open in Gallery App</button>
+          <button id="btn-photo-close" class="btn-secondary">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Navigation Bar -->
+    <nav class="bottom-nav five-tabs" aria-label="Primary Tabs">
+      <button class="tab-btn active" data-tab="home">
+        <span class="tab-ico">⊞</span>
+        <span>Home</span>
+      </button>
+      <button class="tab-btn" data-tab="nav">
+        <span class="tab-ico">🧭</span>
+        <span>Map</span>
+      </button>
+      <button class="tab-btn" data-tab="notes">
+        <span class="tab-ico">📝</span>
+        <span>Notes</span>
+      </button>
+      <button class="tab-btn" data-tab="data">
+        <span class="tab-ico">🏅</span>
+        <span>Play Data</span>
+      </button>
+      <button class="tab-btn" data-tab="sharing">
+        <span class="tab-ico">📦</span>
+        <span>Sharing</span>
+      </button>
+    </nav>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/app.js"></script>
+</body>
+</html>

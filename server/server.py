@@ -1,0 +1,1348 @@
+#!/usr/bin/env python3
+"""Local Link Notes web server + Switch 2 UDP telemetry + strictly read-only FTP sync."""
+from __future__ import annotations
+
+import ftplib
+import hmac
+import io
+import json
+import math
+import mimetypes
+import os
+import re
+import secrets
+import socket
+import struct
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+import save_parser
+
+ROOT = Path(__file__).resolve().parent
+PUBLIC_DIR = ROOT / "public"
+DATA_DIR = ROOT / "data"
+DATA_PATH = DATA_DIR / "items.json"
+ACTOR_NAMES_PATH = DATA_DIR / "actor_names.json"
+NOTES_PATH = DATA_DIR / "notes.json"
+ITEMBOX_PATH = DATA_DIR / "itembox.json"
+AUTOBUILDS_PATH = DATA_DIR / "autobuilds.json"
+AUTOBUILDS_BIN_DIR = DATA_DIR / "autobuilds"
+PHOTOS_PATH = DATA_DIR / "photos.json"
+PHOTOS_BIN_DIR = DATA_DIR / "photos"
+LIVE_FLAGS_PATH = DATA_DIR / "live_flags.json"
+AUTH_PATH = DATA_DIR / "auth.json"
+SAVES_DIR = ROOT / "saves"
+ZCMB_MAGIC = b"ZCMB"
+ZPHO_MAGIC = b"ZPHO"
+
+def _load_actor_names() -> dict[str, str]:
+    try:
+        if ACTOR_NAMES_PATH.is_file():
+            data = json.loads(ACTOR_NAMES_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if isinstance(v, str)}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+ACTOR_NAMES: dict[str, str] = _load_actor_names()
+
+
+def _actor_display_name(actor_id: str) -> str:
+    return ACTOR_NAMES.get(actor_id, actor_id)
+
+
+def _enrich_itembox_record(it: dict[str, Any]) -> dict[str, Any]:
+    out = dict(it)
+    iid = str(out.get("item_id") or "")
+    if iid and (not out.get("name") or out.get("name") == iid):
+        out["name"] = _actor_display_name(iid)
+    aid = str(out.get("attached_id") or "")
+    if aid and not out.get("attached_name"):
+        out["attached_name"] = _actor_display_name(aid)
+    return out
+
+
+DEFAULT_PORT = int(os.environ.get("PORT", "8765"))
+DEFAULT_UDP_PORT = int(os.environ.get("UDP_PORT", "8766"))
+DEFAULT_FTP_HOST = os.environ.get("SWITCH_FTP_HOST", "10.100.100.121")
+DEFAULT_FTP_PORT = int(os.environ.get("SWITCH_FTP_PORT", "5000"))
+
+MIME_EXTRA = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".webmanifest": "application/manifest+json",
+}
+
+TOTK_FOLDER_HINTS = (
+    "tears",
+    "kingdom",
+    "totk",
+    "0100f2c0115b6000",
+    "0400f2c0115b6000",
+    "0400f2c0115b6001",
+)
+
+
+def _read_json_list(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _write_json_list(path: Path, data: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _read_json_dict(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json_obj(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _load_auth() -> tuple[str, list[str]]:
+    data = _read_json_dict(AUTH_PATH)
+    tok = str(data.get("token") or "").strip()
+    raw_sessions = data.get("sessions")
+    sessions = [str(s).strip() for s in raw_sessions if isinstance(s, str) and len(s.strip()) >= 32] if isinstance(raw_sessions, list) else []
+    if len(tok) < 32:
+        tok = secrets.token_hex(32)
+        _save_auth(tok, sessions)
+    else:
+        try:
+            os.chmod(AUTH_PATH, 0o600)
+        except OSError:
+            pass
+    return tok, sessions
+
+
+def _save_auth(token: str, sessions: list[str]) -> None:
+    _write_json_obj(AUTH_PATH, {"token": token, "sessions": sessions})
+    try:
+        os.chmod(AUTH_PATH, 0o600)
+    except OSError:
+        pass
+
+
+def _infer_item_category(item_id: str) -> str:
+    if item_id.startswith("Weapon_Bow"):
+        return "Bow"
+    if item_id.startswith("Weapon_Shield"):
+        return "Shield"
+    if item_id.startswith("Weapon_"):
+        return "Weapon"
+    if item_id.startswith("Item_Cook"):
+        return "Food"
+    if item_id.startswith("Armor_"):
+        return "Armor"
+    return "Material"
+
+
+def _sanitize_tsv_field(val: Any, max_len: int = 63) -> str:
+    return re.sub(r"[\t\r\n]+", " ", str(val or "")).strip()[:max_len]
+
+
+class AppState:
+    """Thread-safe container for TOTK items, active save state, notes/sharing, and UDP telemetry."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.items: list[dict[str, Any]] = save_parser.load_items(DATA_PATH)
+        self.items_json_bytes: bytes = DATA_PATH.read_bytes()
+        self.summary: dict[str, Any] = save_parser.empty_summary(self.items)
+        self.last_sync: dict[str, Any] = {"method": None, "filename": None, "timestamp": None}
+        self.live: dict[str, Any] = {
+            "active": False,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0,
+            "fx": 0.0,
+            "fy": 0.0,
+            "fz": -1.0,
+            "layer": "surface",
+            "heading": 0.0,
+            "ts": None,
+            "epoch": 0.0,
+            "source": "none",
+            "packet_count": 0,
+            "last_event": None,
+            "memory_action": None,
+            "active_memory_id": None,
+        }
+        self.notes: list[dict[str, Any]] = _read_json_list(NOTES_PATH)
+        self.itembox: list[dict[str, Any]] = _read_json_list(ITEMBOX_PATH)
+        self.autobuilds: list[dict[str, Any]] = _read_json_list(AUTOBUILDS_PATH)
+        self.photos: list[dict[str, Any]] = _read_json_list(PHOTOS_PATH)
+        self.live_flags: dict[str, Any] = _read_json_dict(LIVE_FLAGS_PATH)
+        self.token, self.sessions = _load_auth()
+        self.pair_code: str | None = None
+        self.pair_code_expires: float = 0.0
+        self.pair_attempts: int = 0
+        self.switch_pair_expires: float = 0.0
+        self.pending_withdraw_batches: dict[str, list[str]] = {}
+        self.sharing_rev: int = 1
+        SAVES_DIR.mkdir(parents=True, exist_ok=True)
+        AUTOBUILDS_BIN_DIR.mkdir(parents=True, exist_ok=True)
+        PHOTOS_BIN_DIR.mkdir(parents=True, exist_ok=True)
+        self._load_latest_local_save()
+
+    def _load_latest_local_save(self) -> None:
+        files = sorted(
+            [p for p in SAVES_DIR.iterdir() if p.is_file() and p.suffix.lower() in (".sav", ".zip")],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for p in files:
+            try:
+                parsed = save_parser.parse_save_bytes(p.read_bytes(), self.items)
+                self.summary = parsed
+                mtime = p.stat().st_mtime
+                self.last_sync = {
+                    "method": "local_cache",
+                    "filename": p.name,
+                    "timestamp": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat(),
+                }
+                if parsed.get("player"):
+                    self.live.update({
+                        "active": True,
+                        "x": parsed["player"]["x"],
+                        "y": parsed["player"]["y"],
+                        "z": parsed["player"]["z"],
+                        "layer": parsed["player"]["layer"],
+                        "ts": self.last_sync["timestamp"],
+                        "epoch": mtime,
+                        "source": "save_pos",
+                    })
+                return
+            except save_parser.SaveError:
+                continue
+
+    def apply_save(self, raw_bytes: bytes, filename: str, method: str) -> dict[str, Any]:
+        parsed = save_parser.parse_save_bytes(raw_bytes, self.items)
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename).name) or "progress.sav"
+        if safe_name.startswith("live_slot_"):
+            dest = SAVES_DIR / "latest_live_progress.sav"
+            method = "live_bridge"
+        else:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            dest = SAVES_DIR / f"{stamp}_{safe_name}"
+        dest.write_bytes(raw_bytes)
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        with self.lock:
+            self.summary = parsed
+            self.last_sync = {"method": method, "filename": dest.name, "timestamp": now_iso}
+            if parsed.get("player") and self.live.get("source") in ("none", "save_pos"):
+                self.live.update({
+                    "active": True,
+                    "x": parsed["player"]["x"],
+                    "y": parsed["player"]["y"],
+                    "z": parsed["player"]["z"],
+                    "layer": parsed["player"]["layer"],
+                    "ts": now_iso,
+                    "epoch": now_dt.timestamp(),
+                    "source": "save_pos",
+                })
+        return self.get_state()
+
+    def create_pair_code(self, ttl_seconds: int = 120) -> dict[str, Any]:
+        code = f"{secrets.randbelow(1000000):06d}"
+        now = time.monotonic()
+        with self.lock:
+            self.pair_code = code
+            self.pair_code_expires = now + ttl_seconds
+            self.pair_attempts = 0
+        return {
+            "code": code,
+            "formatted": f"{code[:3]}-{code[3:]}",
+            "expires_in": ttl_seconds,
+        }
+
+    def redeem_pair_code(self, raw_code: str) -> str | None:
+        normalized = re.sub(r"[\s-]+", "", str(raw_code or ""))
+        if not re.fullmatch(r"\d{6}", normalized):
+            return None
+        now = time.monotonic()
+        with self.lock:
+            if not self.pair_code or now > self.pair_code_expires:
+                self.pair_code = None
+                self.pair_code_expires = 0.0
+                self.pair_attempts = 0
+                return None
+            if hmac.compare_digest(normalized, self.pair_code):
+                self.pair_code = None
+                self.pair_code_expires = 0.0
+                self.pair_attempts = 0
+                session_tok = secrets.token_hex(32)
+                self.sessions.append(session_tok)
+                if len(self.sessions) > 32:
+                    self.sessions = self.sessions[-32:]
+                _save_auth(self.token, self.sessions)
+                return session_tok
+            self.pair_attempts += 1
+            if self.pair_attempts >= 5:
+                self.pair_code = None
+                self.pair_code_expires = 0.0
+                self.pair_attempts = 0
+            return None
+
+    def get_state(self) -> dict[str, Any]:
+        lan = _lan_ip()
+        with self.lock:
+            return {
+                **self.summary,
+                "last_sync": dict(self.last_sync),
+                "ftp_defaults": {"host": DEFAULT_FTP_HOST, "port": DEFAULT_FTP_PORT, "user": "anonymous"},
+                "udp_port": DEFAULT_UDP_PORT,
+                "lan_ip": lan,
+                "paired_devices": len(self.sessions),
+                "live": dict(self.live),
+                "live_flags": {
+                    k: {
+                        "size": int(v.get("size", 0)),
+                        "total_bits": int(v.get("total_bits", int(v.get("size", 0)) * 8)),
+                        "bits_set": int(v.get("bits_set", 0)),
+                        "ts": v.get("ts"),
+                    }
+                    for k, v in self.live_flags.items()
+                    if isinstance(v, dict)
+                },
+            }
+
+    def update_live_flags(
+        self, cat: str, total_sz: int, off: int, hex_data: str, total_bits: int = 0
+    ) -> None:
+        cat_key = re.sub(r"[^A-Za-z0-9_.-]", "_", cat or "unknown")[:32]
+        if total_sz <= 0 or total_sz > 65536 or off < 0:
+            return
+        try:
+            chunk = bytes.fromhex(hex_data)
+        except ValueError:
+            return
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        with self.lock:
+            entry = self.live_flags.get(cat_key)
+            existing = b""
+            prev_bits = 0
+            if isinstance(entry, dict):
+                prev_bits = int(entry.get("total_bits") or 0)
+                if entry.get("hex"):
+                    try:
+                        existing = bytes.fromhex(str(entry["hex"]))
+                    except ValueError:
+                        existing = b""
+            buf = bytearray(total_sz)
+            copy_n = min(len(existing), total_sz)
+            if copy_n:
+                buf[:copy_n] = existing[:copy_n]
+            end = min(off + len(chunk), total_sz)
+            if off < end:
+                buf[off:end] = chunk[: end - off]
+            bits_set = sum(b.bit_count() for b in buf)
+            self.live_flags[cat_key] = {
+                "size": total_sz,
+                "total_bits": total_bits if total_bits > 0 else (prev_bits or total_sz * 8),
+                "bits_set": bits_set,
+                "ts": now_iso,
+                "hex": buf.hex(),
+            }
+            _write_json_obj(LIVE_FLAGS_PATH, self.live_flags)
+            self.live["packet_count"] = int(self.live.get("packet_count", 0)) + 1
+            self.live["ts"] = now_iso
+            self.live["epoch"] = now_dt.timestamp()
+            self.live["last_event"] = f"flags:{cat_key}"
+
+    def update_live(self, payload: dict[str, Any], from_udp: bool = False) -> dict[str, Any]:
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        ptype = str(payload.get("type", "pos"))
+        with self.lock:
+            if ptype == "memory" or (ptype in ("save_flags", "ugc") and from_udp):
+                if from_udp:
+                    self.live["packet_count"] = int(self.live.get("packet_count", 0)) + 1
+                self.live["ts"] = now_iso
+                self.live["epoch"] = now_dt.timestamp()
+                if ptype == "memory":
+                    action = str(payload.get("action") or "").strip().lower()
+                    if action not in ("play", "stop"):
+                        mid_raw = payload.get("memory_id")
+                        action = "play" if (isinstance(mid_raw, int) and mid_raw >= 0) else "stop"
+                    self.live["memory_action"] = action
+                    if action == "play" and payload.get("memory_id") is not None:
+                        try:
+                            self.live["active_memory_id"] = int(payload["memory_id"])
+                        except (TypeError, ValueError):
+                            self.live["active_memory_id"] = None
+                    else:
+                        self.live["active_memory_id"] = None
+                    self.live["last_event"] = f"memory:{action}"
+                else:
+                    self.live["last_event"] = (
+                        f"ugc:{payload.get('op', 'event')}" if ptype == "ugc" else ptype
+                    )
+                return dict(self.live)
+
+            x = float(payload.get("x", self.live.get("x", 0.0)))
+            y = float(payload.get("y", self.live.get("y", 150.0)))
+            z = float(payload.get("z", self.live.get("z", 0.0)))
+            fx = float(payload.get("fx", self.live.get("fx", 0.0)))
+            fy = float(payload.get("fy", self.live.get("fy", 0.0)))
+            fz = float(payload.get("fz", self.live.get("fz", -1.0)))
+
+            layer = payload.get("layer")
+            if layer not in ("sky", "surface", "depths"):
+                layer = "sky" if y >= 750 else ("depths" if y < -50 else "surface")
+
+            if "heading" in payload and not from_udp:
+                heading = float(payload["heading"]) % 360.0
+            elif fx != 0.0 or fz != 0.0:
+                heading = (math.degrees(math.atan2(fx, -fz)) + 360.0) % 360.0
+            else:
+                heading = float(self.live.get("heading", 0.0))
+
+            self.live = {
+                "active": bool(payload.get("active", True)),
+                "x": round(x, 2),
+                "y": round(y, 2),
+                "z": round(z, 2),
+                "fx": round(fx, 3),
+                "fy": round(fy, 3),
+                "fz": round(fz, 3),
+                "layer": layer,
+                "heading": round(heading, 1),
+                "ts": now_iso,
+                "epoch": now_dt.timestamp(),
+                "source": "switch2_udp" if from_udp else str(payload.get("source", "manual")),
+                "packet_count": int(self.live.get("packet_count", 0)) + (1 if from_udp else 0),
+                "last_event": ptype if from_udp else self.live.get("last_event"),
+                "memory_action": self.live.get("memory_action"),
+                "active_memory_id": self.live.get("active_memory_id"),
+            }
+            return dict(self.live)
+
+    def toggle_itembox_withdraw(self, rid: str) -> dict[str, Any] | None:
+        with self.lock:
+            for it in self.itembox:
+                if it.get("id") == rid:
+                    it["will_withdraw"] = not bool(it.get("will_withdraw", False))
+                    self.sharing_rev += 1
+                    _write_json_list(ITEMBOX_PATH, self.itembox)
+                    return dict(it)
+        return None
+
+    def bridge_itembox_insert_tsv(self, text: str) -> int:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self.lock:
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                parts = line.split("\t")
+                item_id = _sanitize_tsv_field(parts[0] if len(parts) > 0 else "", 63)
+                if not item_id:
+                    continue
+                attached_id = _sanitize_tsv_field(parts[1] if len(parts) > 1 else "", 63)
+                try:
+                    cur_dur = int(parts[2]) if len(parts) > 2 and parts[2].strip() else -1
+                except ValueError:
+                    cur_dur = -1
+                try:
+                    max_dur = int(parts[3]) if len(parts) > 3 and parts[3].strip() else -1
+                except ValueError:
+                    max_dur = -1
+                ex_type = _sanitize_tsv_field(parts[4] if len(parts) > 4 else "", 63)
+                try:
+                    ex_val = int(parts[5]) if len(parts) > 5 and parts[5].strip() else 0
+                except ValueError:
+                    ex_val = 0
+                try:
+                    extra_life = int(parts[6]) if len(parts) > 6 and parts[6].strip() else 0
+                except ValueError:
+                    extra_life = 0
+                has_extra = len(parts) > 7 and parts[7].strip() in ("1", "true", "True")
+                rec = {
+                    "id": uuid.uuid4().hex[:12],
+                    "item_id": item_id,
+                    "name": _actor_display_name(item_id),
+                    "category": _infer_item_category(item_id),
+                    "qty": 1,
+                    "attached_id": attached_id,
+                    "attached_name": _actor_display_name(attached_id) if attached_id else "",
+                    "cur_durability": cur_dur,
+                    "max_durability": max_dur,
+                    "ex_effect_type": ex_type,
+                    "ex_effect_value": ex_val,
+                    "record_extra_life": extra_life,
+                    "has_record_extra_life": has_extra,
+                    "bonus": f"{ex_type} +{ex_val}" if ex_type else "",
+                    "will_withdraw": False,
+                    "source": "game",
+                    "created_at": now_iso,
+                }
+                self.itembox.append(rec)
+            self.sharing_rev += 1
+            _write_json_list(ITEMBOX_PATH, self.itembox)
+            return len(self.itembox)
+
+    def bridge_itembox_withdraw_tsv(self) -> str:
+        with self.lock:
+            selected = [it for it in self.itembox if bool(it.get("will_withdraw"))][:10]
+            batch_id = uuid.uuid4().hex[:12]
+            self.pending_withdraw_batches[batch_id] = [str(it.get("id") or "") for it in selected]
+            while len(self.pending_withdraw_batches) > 16:
+                oldest = next(iter(self.pending_withdraw_batches))
+                self.pending_withdraw_batches.pop(oldest, None)
+            lines = [f"BATCH {batch_id} 0"]
+            for it in selected:
+                item_id = _sanitize_tsv_field(it.get("item_id") or it.get("name") or "")
+                if not item_id:
+                    continue
+                attached_id = _sanitize_tsv_field(it.get("attached_id") or "")
+                cur_dur = int(it.get("cur_durability", -1))
+                max_dur = int(it.get("max_durability", -1))
+                ex_type = _sanitize_tsv_field(it.get("ex_effect_type") or "")
+                ex_val = int(it.get("ex_effect_value", 0))
+                extra_life = int(it.get("record_extra_life", 0))
+                has_extra = 1 if bool(it.get("has_record_extra_life", False)) else 0
+                lines.append(
+                    f"{item_id}\t{attached_id}\t{cur_dur}\t{max_dur}\t{ex_type}\t{ex_val}\t{extra_life}\t{has_extra}"
+                )
+            return "\n".join(lines) + "\n"
+
+    def bridge_itembox_ack(self, batch_id: str) -> None:
+        with self.lock:
+            ids = self.pending_withdraw_batches.pop(batch_id.strip(), None)
+            if ids:
+                id_set = set(ids)
+                self.itembox = [it for it in self.itembox if it.get("id") not in id_set]
+                self.sharing_rev += 1
+                _write_json_list(ITEMBOX_PATH, self.itembox)
+
+    def bridge_combine_create(self, raw: bytes) -> dict[str, Any]:
+        if len(raw) < 40:
+            raise ValueError("Payload too short for ZCMB header")
+        magic, body_size, thumb_size, _reserved, cpx, cpy, cpz, cax, cay, caz = struct.unpack_from(
+            "<4sIII3I3I", raw, 0
+        )
+        if magic != ZCMB_MAGIC:
+            raise ValueError("Invalid ZCMB magic")
+        if body_size <= 0 or 40 + body_size + thumb_size > len(raw):
+            raise ValueError("Invalid ZCMB payload sizes")
+
+        body_bytes = raw[40 : 40 + body_size]
+        thumb_bytes = raw[40 + body_size : 40 + body_size + thumb_size] if thumb_size > 0 else b""
+        rid = uuid.uuid4().hex[:12]
+        AUTOBUILDS_BIN_DIR.mkdir(parents=True, exist_ok=True)
+        (AUTOBUILDS_BIN_DIR / f"{rid}.bin").write_bytes(body_bytes)
+
+        thumb_ext = ""
+        if thumb_size > 0:
+            thumb_ext = "png" if thumb_bytes.startswith(b"\x89PNG\r\n\x1a\n") else "jpg"
+            (AUTOBUILDS_BIN_DIR / f"{rid}.{thumb_ext}").write_bytes(thumb_bytes)
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self.lock:
+            rec = {
+                "id": rid,
+                "name": f"Autobuild #{len(self.autobuilds) + 1}",
+                "parts": f"Binary blueprint ({body_size} B)",
+                "cost": 0,
+                "notes": "",
+                "body_size": int(body_size),
+                "has_thumb": thumb_size > 0,
+                "thumb_ext": thumb_ext,
+                "camera_pos_u32": [int(cpx), int(cpy), int(cpz)],
+                "camera_at_u32": [int(cax), int(cay), int(caz)],
+                "will_receive": False,
+                "source": "game",
+                "created_at": now_iso,
+            }
+            self.autobuilds.insert(0, rec)
+            self.sharing_rev += 1
+            _write_json_list(AUTOBUILDS_PATH, self.autobuilds)
+            return dict(rec)
+
+    def toggle_autobuild_receive(self, rid: str) -> dict[str, Any] | None:
+        with self.lock:
+            for ab in self.autobuilds:
+                if ab.get("id") == rid:
+                    ab["will_receive"] = not bool(ab.get("will_receive", False))
+                    self.sharing_rev += 1
+                    _write_json_list(AUTOBUILDS_PATH, self.autobuilds)
+                    return dict(ab)
+        return None
+
+    def bridge_combine_list_ids(self) -> list[str]:
+        with self.lock:
+            ids: list[str] = []
+            for ab in self.autobuilds:
+                rid = str(ab.get("id") or "")
+                if (
+                    bool(ab.get("will_receive"))
+                    and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", rid)
+                    and (AUTOBUILDS_BIN_DIR / f"{rid}.bin").is_file()
+                ):
+                    ids.append(rid)
+            return ids
+
+    def bridge_combine_get_blob(self, rid: str) -> bytes | None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", rid):
+            return None
+        with self.lock:
+            rec = next((ab for ab in self.autobuilds if ab.get("id") == rid), None)
+            if not rec:
+                return None
+            cpos = [int(x) & 0xFFFFFFFF for x in (rec.get("camera_pos_u32") or [0, 0, 0])[:3]]
+            cat = [int(x) & 0xFFFFFFFF for x in (rec.get("camera_at_u32") or [0, 0, 0])[:3]]
+            while len(cpos) < 3:
+                cpos.append(0)
+            while len(cat) < 3:
+                cat.append(0)
+        bin_path = AUTOBUILDS_BIN_DIR / f"{rid}.bin"
+        if not bin_path.is_file():
+            return None
+        body_bytes = bin_path.read_bytes()
+        hdr = struct.pack("<4sI3I3I", ZCMB_MAGIC, len(body_bytes), *cpos, *cat)
+        return hdr + body_bytes
+
+    def bridge_combine_ack(self, rid: str) -> None:
+        clean_id = rid.strip()
+        with self.lock:
+            for ab in self.autobuilds:
+                if ab.get("id") == clean_id:
+                    ab["will_receive"] = False
+                    self.sharing_rev += 1
+                    _write_json_list(AUTOBUILDS_PATH, self.autobuilds)
+                    return
+
+    def get_autobuild_thumb(self, rid: str) -> tuple[bytes, str] | None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", rid):
+            return None
+        with self.lock:
+            rec = next((ab for ab in self.autobuilds if ab.get("id") == rid), None)
+            ext = str(rec.get("thumb_ext") or "") if rec else ""
+        candidates = [ext] if ext in ("png", "jpg") else ["png", "jpg"]
+        for c in candidates:
+            p = AUTOBUILDS_BIN_DIR / f"{rid}.{c}"
+            if p.is_file():
+                ctype = "image/png" if c == "png" else "image/jpeg"
+                return p.read_bytes(), ctype
+        return None
+
+    def delete_autobuild_files(self, rid: str) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", rid):
+            return
+        for ext in ("bin", "png", "jpg"):
+            p = AUTOBUILDS_BIN_DIR / f"{rid}.{ext}"
+            try:
+                if p.is_file():
+                    p.unlink()
+            except OSError:
+                pass
+
+    def bridge_photo_create(self, raw: bytes) -> dict[str, Any]:
+        if len(raw) < 20:
+            raise ValueError("Payload too short for ZPHO header")
+        magic, image_size, width, height, captured_offset = struct.unpack_from("<4sIIII", raw, 0)
+        if magic != ZPHO_MAGIC:
+            raise ValueError("Invalid ZPHO magic")
+        if image_size <= 0 or 20 + image_size > len(raw):
+            raise ValueError("Invalid ZPHO image size")
+        img_bytes = raw[20 : 20 + image_size]
+        ext = "png" if img_bytes.startswith(b"\x89PNG\r\n\x1a\n") else "jpg"
+        rid = uuid.uuid4().hex[:12]
+        PHOTOS_BIN_DIR.mkdir(parents=True, exist_ok=True)
+        (PHOTOS_BIN_DIR / f"{rid}.{ext}").write_bytes(img_bytes)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        rec = {
+            "id": rid,
+            "width": int(width),
+            "height": int(height),
+            "image_size": int(image_size),
+            "captured_offset": int(captured_offset),
+            "ext": ext,
+            "source": "game",
+            "created_at": now_iso,
+        }
+        with self.lock:
+            self.photos.insert(0, rec)
+            self.sharing_rev += 1
+            _write_json_list(PHOTOS_PATH, self.photos)
+            return dict(rec)
+
+    def get_photo_image(self, rid: str) -> tuple[bytes, str] | None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", rid):
+            return None
+        with self.lock:
+            rec = next((p for p in self.photos if p.get("id") == rid), None)
+            ext = str(rec.get("ext") or "") if rec else ""
+        candidates = [ext] if ext in ("png", "jpg") else ["jpg", "png"]
+        for c in candidates:
+            p = PHOTOS_BIN_DIR / f"{rid}.{c}"
+            if p.is_file():
+                ctype = "image/png" if c == "png" else "image/jpeg"
+                return p.read_bytes(), ctype
+        return None
+
+    def delete_photo_files(self, rid: str) -> None:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", rid):
+            return
+        for ext in ("jpg", "png"):
+            p = PHOTOS_BIN_DIR / f"{rid}.{ext}"
+            try:
+                if p.is_file():
+                    p.unlink()
+            except OSError:
+                pass
+
+    def _add_record(self, attr: str, path: Path, record: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            lst: list[dict[str, Any]] = getattr(self, attr)
+            lst.insert(0, record)
+            self.sharing_rev += 1
+            _write_json_list(path, lst)
+            return record
+
+    def _delete_record(self, attr: str, path: Path, rid: str) -> bool:
+        with self.lock:
+            lst: list[dict[str, Any]] = getattr(self, attr)
+            new_lst = [x for x in lst if x.get("id") != rid]
+            if len(new_lst) == len(lst):
+                return False
+            setattr(self, attr, new_lst)
+            self.sharing_rev += 1
+            _write_json_list(path, new_lst)
+            return True
+
+
+def _lan_ip() -> str:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.100.100.121", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+STATE = AppState()
+
+
+def udp_listener(udp_port: int) -> None:
+    """Receive live Link telemetry JSON packets from porter-s2-bridge."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("0.0.0.0", udp_port))
+    while True:
+        try:
+            data, addr = sock.recvfrom(2048)
+            payload = json.loads(data.decode("utf-8", "replace"))
+            if isinstance(payload, dict):
+                tok = str(payload.get("tok") or "")
+                if payload.get("type") == "discover":
+                    now = time.time()
+                    window_open = now < STATE.switch_pair_expires
+                    known_tok = bool(tok) and hmac.compare_digest(tok, STATE.token)
+                    if window_open or known_tok:
+                        reply = (
+                            f"ZNPAIR\nhost={_lan_ip()}\nport={udp_port}\n"
+                            f"http_port={DEFAULT_PORT}\ntoken={STATE.token}\n"
+                        ).encode("utf-8")
+                        sock.sendto(reply, addr)
+                        if window_open:
+                            STATE.switch_pair_expires = 0.0
+                    continue
+                if not hmac.compare_digest(tok, STATE.token):
+                    continue
+                if payload.get("type") == "flags":
+                    STATE.update_live_flags(
+                        str(payload.get("cat") or "unknown"),
+                        int(payload.get("sz") or 0),
+                        int(payload.get("off") or 0),
+                        str(payload.get("hex") or ""),
+                        int(payload.get("bits") or 0),
+                    )
+                else:
+                    STATE.update_live(payload, from_udp=True)
+        except Exception:
+            continue
+
+
+def _parse_multipart_file(content_type: str, body: bytes) -> tuple[bytes, str] | None:
+    m = re.search(r"boundary=([^;\s]+)", content_type)
+    if not m:
+        return None
+    boundary = m.group(1).strip('"').encode("latin-1")
+    delim = b"--" + boundary
+    for part in body.split(delim):
+        if b"\r\n\r\n" not in part:
+            continue
+        head_raw, payload = part.split(b"\r\n\r\n", 1)
+        head = head_raw.decode("utf-8", "replace")
+        if "filename=" not in head:
+            continue
+        fn_match = re.search(r'filename="([^"]*)"', head)
+        filename = fn_match.group(1) if fn_match else "upload.bin"
+        if payload.endswith(b"\r\n"):
+            payload = payload[:-2]
+        return payload, filename
+    return None
+
+
+def _ftp_list_entries(ftp: ftplib.FTP, path: str) -> list[tuple[str, bool, str]]:
+    lines: list[str] = []
+    ftp.cwd(path)
+    ftp.retrlines("LIST", lines.append)
+    out: list[tuple[str, bool, str]] = []
+    for line in lines:
+        parts = line.split(None, 8)
+        if len(parts) < 9:
+            continue
+        perms, name = parts[0], parts[8].strip()
+        if name in (".", ".."):
+            continue
+        out.append((name, perms.startswith("d"), line))
+    return out
+
+
+def pull_totk_save_ftp(host: str, port: int, user: str, password: str) -> tuple[bytes, str]:
+    """Strictly read-only FTP pull of the newest TOTK JKSV backup or progress.sav."""
+    ftp = ftplib.FTP()
+    ftp.connect(host, port, timeout=8)
+    try:
+        ftp.login(user or "anonymous", password or "anonymous")
+        ftp.set_pasv(True)
+        root_entries = _ftp_list_entries(ftp, "/JKSV")
+        totk_dirs = [
+            name for name, is_dir, _ in root_entries
+            if is_dir and any(h in name.lower() for h in TOTK_FOLDER_HINTS)
+        ]
+        if not totk_dirs:
+            found = [name for name, is_dir, _ in root_entries if is_dir]
+            raise save_parser.SaveError(
+                f"No TOTK folder found in /JKSV/ (found: {', '.join(found) or 'none'}). "
+                "Please dump your TOTK save in JKSV first."
+            )
+
+        candidates: list[tuple[str, str]] = []
+        for d in totk_dirs:
+            folder = f"/JKSV/{d}"
+            entries = _ftp_list_entries(ftp, folder)
+            for name, is_dir, _ in entries:
+                if not is_dir and (name.lower().endswith(".zip") or name.lower() == "progress.sav"):
+                    candidates.append((f"{folder}/{name}", name))
+                elif is_dir and (name.lower().startswith("slot_") or name.lower() == "save"):
+                    sub = _ftp_list_entries(ftp, f"{folder}/{name}")
+                    for sname, sis_dir, _ in sub:
+                        if not sis_dir and sname.lower() == "progress.sav":
+                            candidates.append((f"{folder}/{name}/{sname}", f"{name}_{sname}"))
+
+        if not candidates:
+            raise save_parser.SaveError(
+                f"Found TOTK folder(s) ({', '.join(totk_dirs)}) in /JKSV/, but no .zip or progress.sav inside."
+            )
+
+        candidates.sort(key=lambda x: x[1], reverse=True)
+        remote_path, local_name = candidates[0]
+
+        buf = io.BytesIO()
+        ftp.retrbinary(f"RETR {remote_path}", buf.write)
+        return buf.getvalue(), local_name
+    finally:
+        try:
+            ftp.quit()
+        except Exception:
+            ftp.close()
+
+
+class NotesHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _has_valid_bridge_token(self) -> bool:
+        tok = self.headers.get("X-Bridge-Token", "")
+        return bool(tok) and hmac.compare_digest(tok, STATE.token)
+
+    def _has_valid_cookie(self) -> bool:
+        raw = self.headers.get("Cookie", "")
+        with STATE.lock:
+            sessions = list(STATE.sessions)
+        for part in raw.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "zn_session":
+                val = v.strip()
+                if any(hmac.compare_digest(val, s) for s in sessions):
+                    return True
+        return False
+
+    def _is_authorized(self) -> bool:
+        if self.client_address[0] in ("127.0.0.1", "::1"):
+            return True
+        return self._has_valid_bridge_token() or self._has_valid_cookie()
+
+    def _pair_cookie_header(self, session_tok: str) -> str:
+        return f"zn_session={session_tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000"
+
+    def _send_bytes(
+        self,
+        status: int,
+        data: bytes,
+        content_type: str,
+        extra_headers: list[tuple[str, str]] | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header(
+            "Cache-Control",
+            "no-store"
+            if (
+                content_type.startswith("application/json")
+                or content_type.startswith("text/plain")
+                or content_type == "application/octet-stream"
+            )
+            else "public, max-age=60",
+        )
+        if self._has_valid_bridge_token():
+            self.send_header("X-Bridge-Token", STATE.token)
+        for hk, hv in extra_headers or ():
+            self.send_header(hk, hv)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_json(
+        self,
+        status: int,
+        obj: Any,
+        extra_headers: list[tuple[str, str]] | None = None,
+    ) -> None:
+        self._send_bytes(
+            status,
+            json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+            "application/json; charset=utf-8",
+            extra_headers=extra_headers,
+        )
+
+    def _send_text(
+        self,
+        status: int,
+        text: str,
+        extra_headers: list[tuple[str, str]] | None = None,
+    ) -> None:
+        hdrs = [("X-Content-Type-Options", "nosniff")]
+        if extra_headers:
+            hdrs.extend(extra_headers)
+        self._send_bytes(
+            status,
+            text.encode("utf-8"),
+            "text/plain; charset=utf-8",
+            extra_headers=hdrs,
+        )
+
+    def _read_body(self) -> bytes:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0 or length > 64 * 1024 * 1024:
+            return b""
+        return self.rfile.read(length)
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
+        if path == "/pair":
+            qs = parse_qs(parsed_url.query)
+            code = (qs.get("code") or [""])[0]
+            session_tok = STATE.redeem_pair_code(code)
+            if session_tok:
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Set-Cookie", self._pair_cookie_header(session_tok))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self._send_json(401, {"error": "Invalid or expired pairing code"})
+            return
+        if path.startswith("/api/") and not self._is_authorized():
+            self._send_json(401, {"error": "Unauthorized — pair this device first"})
+            return
+        if path == "/api/items":
+            self._send_bytes(200, STATE.items_json_bytes, "application/json; charset=utf-8")
+            return
+        if path == "/api/actor-names":
+            self._send_json(200, ACTOR_NAMES)
+            return
+        if path == "/api/state":
+            self._send_json(200, STATE.get_state())
+            return
+        if path == "/api/live":
+            with STATE.lock:
+                live = dict(STATE.live)
+                live["save_ts"] = STATE.last_sync.get("timestamp")
+                live["sharing_rev"] = STATE.sharing_rev
+                rem = STATE.switch_pair_expires - time.time()
+                live["pair_window_sec"] = int(math.ceil(rem)) if rem > 0 else 0
+                self._send_json(200, live)
+            return
+        if path == "/api/notes":
+            with STATE.lock:
+                self._send_json(200, list(STATE.notes))
+            return
+        if path == "/api/itembox":
+            with STATE.lock:
+                self._send_json(200, [_enrich_itembox_record(it) for it in STATE.itembox])
+            return
+        if path == "/api/autobuilds":
+            with STATE.lock:
+                self._send_json(200, list(STATE.autobuilds))
+            return
+        if path == "/api/photos":
+            with STATE.lock:
+                self._send_json(200, list(STATE.photos))
+            return
+        if path.startswith("/api/photos/") and path.endswith("/image"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 4:
+                img = STATE.get_photo_image(parts[2])
+                if img is None:
+                    self._send_json(404, {"error": "Photo not found"})
+                else:
+                    raw_img, ctype = img
+                    self._send_bytes(200, raw_img, ctype)
+                return
+        if path == "/api/live-flags":
+            with STATE.lock:
+                self._send_json(200, dict(STATE.live_flags))
+            return
+        if path == "/api/bridge/status":
+            with STATE.lock:
+                has_withdraw = any(bool(it.get("will_withdraw")) for it in STATE.itembox)
+            self._send_text(200, "1\n" if has_withdraw else "0\n")
+            return
+        if path == "/api/bridge/itembox/withdraw":
+            self._send_text(200, STATE.bridge_itembox_withdraw_tsv())
+            return
+        if path == "/api/bridge/combine/list":
+            ids = STATE.bridge_combine_list_ids()
+            self._send_text(200, ("\n".join(ids) + "\n") if ids else "")
+            return
+        if path.startswith("/api/bridge/combine/get/"):
+            rid = path[len("/api/bridge/combine/get/") :].strip("/")
+            blob = STATE.bridge_combine_get_blob(rid)
+            if blob is None:
+                self._send_json(404, {"error": "Blueprint not found"})
+            else:
+                self._send_bytes(
+                    200,
+                    blob,
+                    "application/octet-stream",
+                    extra_headers=[("X-Content-Type-Options", "nosniff")],
+                )
+            return
+        if path.startswith("/api/autobuilds/") and path.endswith("/thumb"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 4:
+                th = STATE.get_autobuild_thumb(parts[2])
+                if th is None:
+                    self._send_json(404, {"error": "Thumbnail not found"})
+                else:
+                    raw_th, ctype = th
+                    self._send_bytes(200, raw_th, ctype)
+                return
+
+        rel = "index.html" if path == "/" else path.lstrip("/")
+        target = (PUBLIC_DIR / rel).resolve()
+        if not str(target).startswith(str(PUBLIC_DIR.resolve())) or not target.is_file():
+            self._send_json(404, {"error": "Not found"})
+            return
+        ctype = (
+            MIME_EXTRA.get(target.suffix.lower())
+            or mimetypes.guess_type(str(target))[0]
+            or "application/octet-stream"
+        )
+        self._send_bytes(200, target.read_bytes(), ctype)
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        body = self._read_body()
+
+        if path == "/api/pair":
+            try:
+                req = json.loads(body.decode("utf-8")) if body else {}
+            except ValueError:
+                req = {}
+            code = str(req.get("code") or "")
+            session_tok = STATE.redeem_pair_code(code)
+            if session_tok:
+                self._send_json(
+                    200,
+                    {"ok": True},
+                    extra_headers=[("Set-Cookie", self._pair_cookie_header(session_tok))],
+                )
+            else:
+                self._send_json(401, {"error": "Invalid or expired pairing code"})
+            return
+
+        if path.startswith("/api/") and not self._is_authorized():
+            self._send_json(401, {"error": "Unauthorized — pair this device first"})
+            return
+
+        if path == "/api/bridge/pair-window":
+            STATE.switch_pair_expires = time.time() + 60.0
+            self._send_json(
+                200,
+                {"active": True, "expires_in": 60, "lan_ip": _lan_ip(), "udp_port": DEFAULT_UDP_PORT},
+            )
+            return
+
+        if path == "/api/pair-code":
+            self._send_json(200, STATE.create_pair_code())
+            return
+
+        if path == "/api/bridge/itembox/insert":
+            count = STATE.bridge_itembox_insert_tsv(body.decode("utf-8", errors="replace"))
+            self._send_text(200, f"OK {count}\n")
+            return
+
+        if path == "/api/bridge/itembox/ack":
+            STATE.bridge_itembox_ack(body.decode("utf-8", errors="replace"))
+            self._send_text(200, "OK\n")
+            return
+
+        if path == "/api/bridge/combine/create":
+            try:
+                rec = STATE.bridge_combine_create(body)
+                self._send_text(200, f"OK {rec['id']}\n")
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path == "/api/bridge/combine/ack":
+            STATE.bridge_combine_ack(body.decode("utf-8", errors="replace"))
+            self._send_text(200, "OK\n")
+            return
+
+        if path == "/api/bridge/photo/create":
+            try:
+                rec = STATE.bridge_photo_create(body)
+                self._send_text(200, f"OK {rec['id']}\n")
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path.startswith("/api/autobuilds/") and path.endswith("/toggle-receive"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 4:
+                updated = STATE.toggle_autobuild_receive(parts[2])
+                if updated is not None:
+                    self._send_json(200, updated)
+                else:
+                    self._send_json(404, {"error": "Autobuild not found"})
+                return
+
+        if path.startswith("/api/itembox/") and path.endswith("/toggle-withdraw"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 4:
+                updated = STATE.toggle_itembox_withdraw(parts[2])
+                if updated is not None:
+                    self._send_json(200, updated)
+                else:
+                    self._send_json(404, {"error": "Item not found"})
+                return
+
+        if path == "/api/upload":
+            ctype = self.headers.get("Content-Type", "")
+            filename = self.headers.get("X-Filename", "progress.sav")
+            raw = body
+            if "multipart/form-data" in ctype:
+                parsed_mp = _parse_multipart_file(ctype, body)
+                if not parsed_mp:
+                    self._send_json(400, {"error": "No file found in multipart upload"})
+                    return
+                raw, filename = parsed_mp
+            if not raw:
+                self._send_json(400, {"error": "Empty upload"})
+                return
+            try:
+                state = STATE.apply_save(raw, filename, "upload")
+                self._send_json(200, state)
+            except save_parser.SaveError as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path == "/api/sync-ftp":
+            try:
+                req = json.loads(body.decode("utf-8")) if body else {}
+            except ValueError:
+                req = {}
+            host = str(req.get("host") or DEFAULT_FTP_HOST).strip()
+            port = int(req.get("port") or DEFAULT_FTP_PORT)
+            user = str(req.get("user") or "anonymous")
+            password = str(req.get("password") or "anonymous")
+            try:
+                raw, filename = pull_totk_save_ftp(host, port, user, password)
+                state = STATE.apply_save(raw, filename, "ftp")
+                self._send_json(200, state)
+            except (save_parser.SaveError, *ftplib.all_errors, OSError) as exc:
+                self._send_json(502, {"error": f"Switch 2 FTP sync failed: {exc}"})
+            return
+
+        if path == "/api/live":
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+                live = STATE.update_live(payload, from_udp=False)
+                self._send_json(200, live)
+            except (ValueError, TypeError) as exc:
+                self._send_json(400, {"error": f"Invalid telemetry payload: {exc}"})
+            return
+
+        if path in ("/api/notes", "/api/itembox", "/api/autobuilds"):
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+            except ValueError as exc:
+                self._send_json(400, {"error": f"Invalid JSON: {exc}"})
+                return
+            now_iso = datetime.now(timezone.utc).isoformat()
+            rid = str(payload.get("id") or uuid.uuid4().hex[:12])
+
+            if path == "/api/notes":
+                rec = {
+                    "id": rid,
+                    "title": str(payload.get("title") or "Map Note").strip()[:80],
+                    "body": str(payload.get("body") or "").strip()[:500],
+                    "tag": str(payload.get("tag") or "Reminder").strip()[:32],
+                    "x": round(float(payload.get("x", 0.0)), 2),
+                    "y": round(float(payload.get("y", 150.0)), 2),
+                    "z": round(float(payload.get("z", 0.0)), 2),
+                    "layer": payload.get("layer") if payload.get("layer") in ("sky", "surface", "depths") else "surface",
+                    "created_at": now_iso,
+                }
+                self._send_json(200, STATE._add_record("notes", NOTES_PATH, rec))
+                return
+
+            if path == "/api/itembox":
+                name_val = str(payload.get("name") or payload.get("item_id") or "Item").strip()[:80]
+                item_id_val = _sanitize_tsv_field(payload.get("item_id") or name_val, 63)
+                attached_val = _sanitize_tsv_field(payload.get("attached_id") or "", 63)
+                ex_type_val = _sanitize_tsv_field(payload.get("ex_effect_type") or "", 63)
+                rec = {
+                    "id": rid,
+                    "item_id": item_id_val,
+                    "name": name_val,
+                    "category": str(payload.get("category") or _infer_item_category(item_id_val)).strip()[:32],
+                    "qty": max(1, int(payload.get("qty", 1))),
+                    "attached_id": attached_val,
+                    "cur_durability": int(payload.get("cur_durability", -1)),
+                    "max_durability": int(payload.get("max_durability", -1)),
+                    "ex_effect_type": ex_type_val,
+                    "ex_effect_value": int(payload.get("ex_effect_value", 0)),
+                    "record_extra_life": int(payload.get("record_extra_life", 0)),
+                    "has_record_extra_life": bool(payload.get("has_record_extra_life", False)),
+                    "bonus": str(payload.get("bonus") or "").strip()[:80],
+                    "will_withdraw": bool(payload.get("will_withdraw", False)),
+                    "source": str(payload.get("source") or "web").strip()[:16],
+                    "created_at": now_iso,
+                }
+                self._send_json(200, STATE._add_record("itembox", ITEMBOX_PATH, rec))
+                return
+
+            if path == "/api/autobuilds":
+                rec = {
+                    "id": rid,
+                    "name": str(payload.get("name") or "Zonai Build").strip()[:80],
+                    "parts": str(payload.get("parts") or "").strip()[:300],
+                    "cost": max(0, int(payload.get("cost", 0))),
+                    "notes": str(payload.get("notes") or "").strip()[:400],
+                    "created_at": now_iso,
+                }
+                self._send_json(200, STATE._add_record("autobuilds", AUTOBUILDS_PATH, rec))
+                return
+
+        self._send_json(404, {"error": "Unknown API endpoint"})
+
+    def do_DELETE(self) -> None:
+        path = urlparse(self.path).path
+        if path.startswith("/api/") and not self._is_authorized():
+            self._send_json(401, {"error": "Unauthorized — pair this device first"})
+            return
+        for prefix, attr, fpath in (
+            ("/api/notes/", "notes", NOTES_PATH),
+            ("/api/itembox/", "itembox", ITEMBOX_PATH),
+            ("/api/autobuilds/", "autobuilds", AUTOBUILDS_PATH),
+            ("/api/photos/", "photos", PHOTOS_PATH),
+        ):
+            if path.startswith(prefix):
+                rid = path[len(prefix) :].strip("/")
+                if rid and STATE._delete_record(attr, fpath, rid):
+                    if attr == "autobuilds":
+                        STATE.delete_autobuild_files(rid)
+                    elif attr == "photos":
+                        STATE.delete_photo_files(rid)
+                    self._send_json(200, {"deleted": rid})
+                else:
+                    self._send_json(404, {"error": "Not found"})
+                return
+        self._send_json(404, {"error": "Unknown API endpoint"})
+
+
+def main() -> None:
+    udp_thread = threading.Thread(target=udp_listener, args=(DEFAULT_UDP_PORT,), daemon=True)
+    udp_thread.start()
+
+    server = ThreadingHTTPServer(("0.0.0.0", DEFAULT_PORT), NotesHandler)
+    lan = _lan_ip()
+    print(f"Link Notes Server running ({len(STATE.items)} tracked TOTK items):")
+    print(f"  Local UI    : http://localhost:{DEFAULT_PORT}")
+    print(f"  Phone / LAN : http://{lan}:{DEFAULT_PORT}")
+    print(f"  Bridge auth : stored in {AUTH_PATH}")
+    print(f"  UDP Bridge  : 0.0.0.0:{DEFAULT_UDP_PORT}")
+    print(f"  Switch2 FTP : {DEFAULT_FTP_HOST}:{DEFAULT_FTP_PORT} (read-only)")
+    print("  SD:/kaihen/config/link-notes.ini:")
+    print(f"    host={lan}")
+    print(f"    port={DEFAULT_UDP_PORT}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down.")
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

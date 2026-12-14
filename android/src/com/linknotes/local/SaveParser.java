@@ -1,0 +1,436 @@
+package com.linknotes.local;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+public final class SaveParser {
+    private static final int HEADER_MAGIC = 0x01020304;
+    private static final int TABLE_START = 0x28;
+    private static final int SAVE_TYPE_HASH = 0xA3DB7114;
+    private static final int PLAYTIME_HASH = 0xE573F564;
+
+    private static final int STATUS_CLEAR = 1654019904;
+    private static final int STATUS_OPEN = 404286466;
+    private static final int STATUS_ENTER = 2121473774;
+
+    private static final int SAVE_POS_HASH = mmh3("PlayerStatus.SavePos", 0);
+    private static final int RUPEE_HASH = mmh3("Pouch.Rupee", 0);
+
+    private static final String[] CATEGORY_ORDER = {
+            "shrine", "lightroot", "hidden_korok", "carry_korok", "bubbul",
+            "cave", "well", "chasm", "skyview_tower", "location",
+            "sages_will", "old_map", "addison_sign", "dragon_tear", "great_fairy",
+            "schema_stone", "yiga_schematic", "hinox", "talus", "molduga",
+            "flux_construct", "frox", "gleeok"
+    };
+
+    private static final Map<String, String> CATEGORY_LABELS = new HashMap<>();
+    private static final Set<String> MAP_CATS = new HashSet<>();
+
+    static {
+        CATEGORY_LABELS.put("shrine", "Shrines");
+        CATEGORY_LABELS.put("lightroot", "Lightroots");
+        CATEGORY_LABELS.put("hidden_korok", "Koroks (Hidden)");
+        CATEGORY_LABELS.put("carry_korok", "Korok Friends");
+        CATEGORY_LABELS.put("bubbul", "Bubbulfrogs");
+        CATEGORY_LABELS.put("cave", "Caves");
+        CATEGORY_LABELS.put("well", "Wells");
+        CATEGORY_LABELS.put("chasm", "Chasms");
+        CATEGORY_LABELS.put("skyview_tower", "Skyview Towers");
+        CATEGORY_LABELS.put("location", "Named Locations");
+        CATEGORY_LABELS.put("sages_will", "Sage's Wills");
+        CATEGORY_LABELS.put("old_map", "Old Maps");
+        CATEGORY_LABELS.put("addison_sign", "Addison Signs");
+        CATEGORY_LABELS.put("dragon_tear", "Dragon's Tears");
+        CATEGORY_LABELS.put("great_fairy", "Fairy Fountains");
+        CATEGORY_LABELS.put("schema_stone", "Schema Stones");
+        CATEGORY_LABELS.put("yiga_schematic", "Yiga Schematics");
+        CATEGORY_LABELS.put("hinox", "Hinox & Stalnox");
+        CATEGORY_LABELS.put("talus", "Stone Talus");
+        CATEGORY_LABELS.put("molduga", "Molduga");
+        CATEGORY_LABELS.put("flux_construct", "Flux Construct");
+        CATEGORY_LABELS.put("frox", "Frox");
+        CATEGORY_LABELS.put("gleeok", "Gleeok");
+
+        String[] mc = {"shrine", "lightroot", "hidden_korok", "carry_korok",
+                "cave", "well", "chasm", "skyview_tower", "location", "dragon_tear", "great_fairy"};
+        for (String c : mc) MAP_CATS.add(c);
+    }
+
+    public static int mmh3(String text, int seed) {
+        byte[] key = text.getBytes(StandardCharsets.UTF_8);
+        int h = seed;
+        final int c1 = 0xCC9E2D51;
+        final int c2 = 0x1B873593;
+        int n = key.length / 4;
+        for (int i = 0; i < n; i++) {
+            int off = i * 4;
+            int k = (key[off] & 0xFF)
+                    | ((key[off + 1] & 0xFF) << 8)
+                    | ((key[off + 2] & 0xFF) << 16)
+                    | ((key[off + 3] & 0xFF) << 24);
+            k *= c1;
+            k = Integer.rotateLeft(k, 15);
+            k *= c2;
+            h ^= k;
+            h = Integer.rotateLeft(h, 13);
+            h = h * 5 + 0xE6546B64;
+        }
+        int tailOff = n * 4;
+        int tailLen = key.length - tailOff;
+        int k = 0;
+        if (tailLen >= 3) k ^= (key[tailOff + 2] & 0xFF) << 16;
+        if (tailLen >= 2) k ^= (key[tailOff + 1] & 0xFF) << 8;
+        if (tailLen >= 1) {
+            k ^= (key[tailOff] & 0xFF);
+            k *= c1;
+            k = Integer.rotateLeft(k, 15);
+            k *= c2;
+            h ^= k;
+        }
+        h ^= key.length;
+        h ^= (h >>> 16);
+        h *= 0x85EBCA6B;
+        h ^= (h >>> 13);
+        h *= 0xC2B2AE35;
+        h ^= (h >>> 16);
+        return h;
+    }
+
+    private static int readU32LE(byte[] buf, int off) {
+        return (buf[off] & 0xFF)
+                | ((buf[off + 1] & 0xFF) << 8)
+                | ((buf[off + 2] & 0xFF) << 16)
+                | ((buf[off + 3] & 0xFF) << 24);
+    }
+
+    private static long readU64LE(byte[] buf, int off) {
+        long lo = readU32LE(buf, off) & 0xFFFFFFFFL;
+        long hi = readU32LE(buf, off + 4) & 0xFFFFFFFFL;
+        return lo | (hi << 32);
+    }
+
+    private static final class ExtractedSave {
+        final byte[] buf;
+        final String entryName;
+        ExtractedSave(byte[] buf, String entryName) {
+            this.buf = buf;
+            this.entryName = entryName;
+        }
+    }
+
+    private static ExtractedSave extractProgressSav(byte[] raw) throws Exception {
+        if (raw.length >= 4 && readU32LE(raw, 0) == HEADER_MAGIC) {
+            return new ExtractedSave(raw, "progress.sav");
+        }
+        if (raw.length >= 2 && raw[0] == 'P' && raw[1] == 'K') {
+            Pattern slotPat = Pattern.compile("slot_(\\d+)/progress\\.sav$", Pattern.CASE_INSENSITIVE);
+            byte[] bestBytes = null;
+            String bestName = null;
+            int bestScore = -2;
+            try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(raw))) {
+                ZipEntry ze;
+                while ((ze = zis.getNextEntry()) != null) {
+                    if (ze.isDirectory()) continue;
+                    String name = ze.getName().replace('\\', '/');
+                    if (!name.toLowerCase().endsWith("progress.sav")) continue;
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] tmp = new byte[16384];
+                    int r;
+                    while ((r = zis.read(tmp)) > 0) baos.write(tmp, 0, r);
+                    byte[] data = baos.toByteArray();
+                    Matcher m = slotPat.matcher(name);
+                    int score = m.find() ? ("00".equals(m.group(1)) ? 1 : 0) : -1;
+                    if (bestBytes == null || score > bestScore || (score == bestScore && data.length > bestBytes.length)) {
+                        bestBytes = data;
+                        bestName = name;
+                        bestScore = score;
+                    }
+                }
+            }
+            if (bestBytes != null) return new ExtractedSave(bestBytes, bestName);
+            throw new IllegalArgumentException("ZIP archive does not contain progress.sav");
+        }
+        throw new IllegalArgumentException("Unsupported file format: expected progress.sav or JKSV .zip");
+    }
+
+    private static String medalTier(double pct) {
+        if (pct >= 100.0) return "master";
+        if (pct >= 75.0) return "gold";
+        if (pct >= 40.0) return "silver";
+        if (pct > 0.0) return "bronze";
+        return "none";
+    }
+
+    private static double round1(double v) { return Math.round(v * 10.0) / 10.0; }
+    private static double round2(double v) { return Math.round(v * 100.0) / 100.0; }
+
+    private static JSONArray buildMedals(Map<String, int[]> cats, int korokSeeds, int korokTotal) throws Exception {
+        String[][] specs = {
+                {"shrine", "Shrine Conqueror", "Clear all 152 Shrines of Light"},
+                {"lightroot", "Master of the Depths", "Activate all 120 Lightroots"},
+                {"korok_seeds", "Korok Benefactor", "Collect all 1,000 Korok Seeds"},
+                {"bubbul", "Koltin's Patron", "Claim all 147 Bubbul Gems"},
+                {"cave", "Spelunker of Hyrule", "Discover all Cave Entrances"},
+                {"well", "Well Explorer", "Visit all 59 Wells"},
+                {"addison_sign", "President's Supporter", "Help Addison with all 81 Signs"},
+                {"sages_will", "Wisdom of the Sages", "Collect all 20 Sage's Wills"},
+                {"old_map", "Treasure Seeker", "Find all 31 Old Maps"},
+                {"skyview_tower", "Skywatcher", "Activate all 15 Skyview Towers"},
+                {"dragon_tear", "Keeper of Memories", "Witness all 12 Dragon's Tears"},
+                {"monster_medals", "Monster Hunter", "Defeat Overworld Bosses"},
+        };
+        String[] bossKeys = {"hinox", "talus", "molduga", "flux_construct", "frox", "gleeok"};
+        JSONArray medals = new JSONArray();
+        for (String[] sp : specs) {
+            int cur = 0, tot = 0;
+            if ("korok_seeds".equals(sp[0])) {
+                cur = korokSeeds;
+                tot = korokTotal;
+            } else if ("monster_medals".equals(sp[0])) {
+                for (String bk : bossKeys) {
+                    int[] b = cats.get(bk);
+                    if (b != null) { cur += b[0]; tot += b[2]; }
+                }
+            } else {
+                int[] b = cats.get(sp[0]);
+                if (b != null) { cur = b[0]; tot = b[2]; }
+            }
+            double pct = tot > 0 ? round1(cur * 100.0 / tot) : 0.0;
+            JSONObject m = new JSONObject();
+            m.put("id", sp[0]);
+            m.put("title", sp[1]);
+            m.put("description", sp[2]);
+            m.put("done", cur);
+            m.put("total", tot);
+            m.put("percent", pct);
+            m.put("tier", medalTier(pct));
+            medals.put(m);
+        }
+        return medals;
+    }
+
+    public static JSONObject emptySummary(JSONArray items) throws Exception {
+        Map<String, int[]> cats = new LinkedHashMap<>();
+        int korokTotal = 0;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.getJSONObject(i);
+            String cat = it.getString("cat");
+            int[] b = cats.computeIfAbsent(cat, k -> new int[3]);
+            b[2]++;
+            int w = it.optInt("seeds", "hidden_korok".equals(cat) ? 1 : ("carry_korok".equals(cat) ? 2 : 0));
+            korokTotal += w;
+        }
+        int mapTotal = 0, allTotal = 0;
+        for (Map.Entry<String, int[]> e : cats.entrySet()) {
+            allTotal += e.getValue()[2];
+            if (MAP_CATS.contains(e.getKey())) mapTotal += e.getValue()[2];
+        }
+        JSONObject stats = new JSONObject();
+        stats.put("version_id", 0);
+        stats.put("playtime_sec", 0);
+        stats.put("rupees", 0);
+        stats.put("korok_seeds", 0);
+        stats.put("korok_seeds_total", korokTotal);
+        stats.put("map_done", 0);
+        stats.put("map_total", mapTotal);
+        stats.put("map_percent", 0.0);
+        stats.put("all_done", 0);
+        stats.put("all_total", allTotal);
+        stats.put("all_percent", 0.0);
+
+        JSONObject ordered = new JSONObject();
+        for (String cat : CATEGORY_ORDER) {
+            int[] b = cats.get(cat);
+            if (b != null) {
+                JSONObject o = new JSONObject();
+                o.put("label", CATEGORY_LABELS.getOrDefault(cat, cat));
+                o.put("done", 0);
+                o.put("discovered", 0);
+                o.put("total", b[2]);
+                o.put("percent", 0.0);
+                ordered.put(cat, o);
+            }
+        }
+        JSONObject res = new JSONObject();
+        res.put("loaded", false);
+        res.put("source_entry", JSONObject.NULL);
+        res.put("player", JSONObject.NULL);
+        res.put("stats", stats);
+        res.put("categories", ordered);
+        res.put("medals", buildMedals(cats, 0, korokTotal));
+        res.put("done_ids", new JSONArray());
+        res.put("discovered_ids", new JSONArray());
+        return res;
+    }
+
+    public static JSONObject parseSaveBytes(byte[] rawBytes, JSONArray items) throws Exception {
+        ExtractedSave ex = extractProgressSav(rawBytes);
+        byte[] buf = ex.buf;
+        if (buf.length < TABLE_START + 8 || readU32LE(buf, 0) != HEADER_MAGIC) {
+            throw new IllegalArgumentException("Not a valid TotK progress.sav");
+        }
+        Map<Integer, Integer> table = new HashMap<>(65536);
+        Integer guidOffset = null;
+        int end = buf.length - 8;
+        for (int off = TABLE_START; off <= end; off += 8) {
+            int h = readU32LE(buf, off);
+            int v = readU32LE(buf, off + 4);
+            if (h == SAVE_TYPE_HASH) {
+                guidOffset = v;
+                break;
+            }
+            if (!table.containsKey(h)) table.put(h, v);
+        }
+        if (guidOffset == null) throw new IllegalArgumentException("SaveTypeHash terminator not found");
+
+        Set<Long> guids = new HashSet<>();
+        if (guidOffset > 0 && guidOffset < buf.length) {
+            for (int off = guidOffset; off <= buf.length - 8; off += 8) {
+                long g = readU64LE(buf, off);
+                if (g == 0L) break;
+                guids.add(g);
+            }
+        }
+
+        JSONArray doneIds = new JSONArray();
+        JSONArray discIds = new JSONArray();
+        Map<String, int[]> cats = new LinkedHashMap<>();
+        int korokSeeds = 0, korokTotal = 0;
+
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.getJSONObject(i);
+            String cat = it.getString("cat");
+            int[] b = cats.computeIfAbsent(cat, k -> new int[3]); // [done, disc, total]
+            b[2]++;
+            int w = it.optInt("seeds", "hidden_korok".equals(cat) ? 1 : ("carry_korok".equals(cat) ? 2 : 0));
+            korokTotal += w;
+
+            String rule = it.optString("rule", "nonzero");
+            boolean isDone = false;
+            boolean isDisc = false;
+            if ("guid".equals(rule)) {
+                long g = it.getLong("guid");
+                isDone = guids.contains(g);
+                if (!isDone && !it.isNull("fallback_hash")) {
+                    int fh = (int) it.getLong("fallback_hash");
+                    isDone = table.getOrDefault(fh, 0) != 0;
+                }
+            } else if ("all_nonzero".equals(rule)) {
+                JSONArray hs = it.optJSONArray("hashes");
+                if (hs != null && hs.length() > 0) {
+                    isDone = true;
+                    for (int j = 0; j < hs.length(); j++) {
+                        int h = (int) hs.getLong(j);
+                        if (table.getOrDefault(h, 0) == 0) { isDone = false; break; }
+                    }
+                }
+            } else {
+                int h = (int) it.getLong("hash");
+                Integer st = table.get(h);
+                if (st != null) {
+                    if ("clear".equals(rule)) {
+                        isDone = (st == STATUS_CLEAR);
+                        isDisc = (st == STATUS_OPEN || st == STATUS_ENTER);
+                    } else if ("open".equals(rule)) {
+                        isDone = (st == STATUS_OPEN);
+                    } else {
+                        isDone = (st != 0);
+                    }
+                }
+            }
+
+            if (isDone) {
+                b[0]++;
+                doneIds.put(it.getString("id"));
+                korokSeeds += w;
+            } else if (isDisc) {
+                b[1]++;
+                discIds.put(it.getString("id"));
+            }
+        }
+
+        int mapDone = 0, mapTotal = 0, allDone = 0, allTotal = 0;
+        for (Map.Entry<String, int[]> e : cats.entrySet()) {
+            allDone += e.getValue()[0];
+            allTotal += e.getValue()[2];
+            if (MAP_CATS.contains(e.getKey())) {
+                mapDone += e.getValue()[0];
+                mapTotal += e.getValue()[2];
+            }
+        }
+
+        int versionId = readU32LE(buf, 4);
+        long playtime = table.getOrDefault(PLAYTIME_HASH, 0) & 0xFFFFFFFFL;
+        long rupees = table.getOrDefault(RUPEE_HASH, 0) & 0xFFFFFFFFL;
+
+        JSONObject stats = new JSONObject();
+        stats.put("version_id", versionId);
+        stats.put("playtime_sec", playtime);
+        stats.put("rupees", rupees);
+        stats.put("korok_seeds", korokSeeds);
+        stats.put("korok_seeds_total", korokTotal);
+        stats.put("map_done", mapDone);
+        stats.put("map_total", mapTotal);
+        stats.put("map_percent", mapTotal > 0 ? round2(mapDone * 100.0 / mapTotal) : 0.0);
+        stats.put("all_done", allDone);
+        stats.put("all_total", allTotal);
+        stats.put("all_percent", allTotal > 0 ? round2(allDone * 100.0 / allTotal) : 0.0);
+
+        JSONObject ordered = new JSONObject();
+        for (String cat : CATEGORY_ORDER) {
+            int[] b = cats.get(cat);
+            if (b != null) {
+                JSONObject o = new JSONObject();
+                o.put("label", CATEGORY_LABELS.getOrDefault(cat, cat));
+                o.put("done", b[0]);
+                o.put("discovered", b[1]);
+                o.put("total", b[2]);
+                o.put("percent", b[2] > 0 ? round1(b[0] * 100.0 / b[2]) : 0.0);
+                ordered.put(cat, o);
+            }
+        }
+
+        Object playerObj = JSONObject.NULL;
+        Integer posOff = table.get(SAVE_POS_HASH);
+        if (posOff != null && posOff > 0 && posOff <= buf.length - 12) {
+            ByteBuffer bb = ByteBuffer.wrap(buf, posOff, 12).order(ByteOrder.LITTLE_ENDIAN);
+            float x = bb.getFloat(), y = bb.getFloat(), z = bb.getFloat();
+            if (Math.abs(x) < 20000 && Math.abs(y) < 20000 && Math.abs(z) < 20000
+                    && !(x == 0f && y == 0f && z == 0f)) {
+                JSONObject po = new JSONObject();
+                po.put("x", round1(x));
+                po.put("y", round1(y));
+                po.put("z", round1(z));
+                po.put("layer", y >= 750 ? "sky" : (y < -50 ? "depths" : "surface"));
+                playerObj = po;
+            }
+        }
+
+        JSONObject res = new JSONObject();
+        res.put("loaded", true);
+        res.put("source_entry", ex.entryName);
+        res.put("player", playerObj);
+        res.put("stats", stats);
+        res.put("categories", ordered);
+        res.put("medals", buildMedals(cats, korokSeeds, korokTotal));
+        res.put("done_ids", doneIds);
+        res.put("discovered_ids", discIds);
+        return res;
+    }
+}

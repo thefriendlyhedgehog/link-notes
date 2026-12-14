@@ -1,0 +1,31 @@
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Bridge build output
+bridge/build/
+bridge/dist/
+
+# Android build output & signing keys
+android/build/
+android/debug.keystore
+android/*.apk
+android/*.idsig
+
+# Server runtime & user data (never commit tokens, saves, or personal captures)
+server/data/auth.json
+server/data/autobuilds.json
+server/data/autobuilds/
+server/data/itembox.json
+server/data/live_flags.json
+server/data/photos.json
+server/data/photos/
+server/saves/
