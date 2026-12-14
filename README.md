@@ -28,29 +28,25 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 > **⚠ 90DNS Warning:** Always verify **90DNS** is active on your Switch 2 Wi-Fi before connecting — without it, the system update supernag will block your Kaihen entry method. See the [NH Switch Guide — Blocking Nintendo](https://nh-server.github.io/switch-guide/extras/blocking_nintendo/).
 
 ### 1. Install the Switch 2 Bridge (`subsdk2`)
-1. Download `subsdk2` from the [Releases](https://github.com/thefriendlyhedgehog/link-notes/releases) page (use `subsdk2-release` for normal play, or `subsdk2` if you want debug logs at `SD:/kaihen/link-notes-bridge.log`).
-2. Copy it to your Switch 2 SD card:
+1. Download `subsdk2-release` (or `subsdk2` for debug logs) from the [Releases](https://github.com/thefriendlyhedgehog/link-notes/releases) page.
+2. Copy it to your Switch 2 SD card as `subsdk2`:
    ```
    SD:/kaihen/contents/0400f2c0115b6000/exefs/subsdk2
    ```
-   *(If you downloaded `subsdk2-release`, rename it to `subsdk2` on the SD card.)*
 
 ### 2. Install the Android Companion App (Standalone — No PC Needed)
-1. Download `link-notes-android.apk` from the [Releases](https://github.com/thefriendlyhedgehog/link-notes/releases) page and install it on your Android device (Android 8.0+ / API 26+).
+1. Download `link-notes-android.apk` from [Releases](https://github.com/thefriendlyhedgehog/link-notes/releases) and install it on Android 8.0+ (API 26+).
 2. Open **Link Notes**, confirm 90DNS is active on your Switch 2, and tap **Pair Switch 2 (Zero-Config)**.
-3. Launch TOTK on Switch 2 on the same Wi-Fi network. It will pair automatically and save `SD:/kaihen/config/link-notes.ini`.
+3. Launch TOTK on Switch 2 on the same Wi-Fi network — it pairs automatically.
 
-### Alternative: Run the Local Python Server (PC / Mac / Linux)
-If you prefer to host the companion in a desktop or mobile browser instead of using the Android APK:
-```bash
-cd server
-python3 server.py
-```
-Then open `http://localhost:8765` (or `http://<your-lan-ip>:8765` on your phone).
+*(Prefer a desktop browser instead? See [Building & Running the Local Server](docs/building.md#local-python-server-server).)*
 
 ---
 
-## Repository Layout
+## Documentation
+
+- [Switch 2 Bridge Architecture (`subsdk2`)](docs/switch2-bridge.md) — How `libPorterDll` hooks, offline unlock, LAN telemetry, save sync, and zero-config pairing work.
+- [Building from Source](docs/building.md) — Build instructions for `bridge/`, `android/`, and `server/`.
 
 | Directory | Description |
 | --- | --- |
@@ -60,53 +56,8 @@ Then open `http://localhost:8765` (or `http://<your-lan-ip>:8765` on your phone)
 
 ---
 
-## How the Switch 2 Bridge Works
-
-The Switch 2 component (`bridge/bridge.c` → `subsdk2`) is a ~28 KB freestanding AArch64 NSO loaded by Kaihen directly into TOTK's process (`0400f2c0115b6000`).
-
-1. **Boot & Offline Unlock (`bridge_init`):**
-   - Loads `SD:/kaihen/config/link-notes.ini` (with fallback to legacy `zelda-notes.ini`) and patches `main`'s Global Offset Table (GOT):
-     - `nn::account::EnsureNetworkServiceAccountAvailable` → succeeds locally so TOTK unlocks its in-game **ZELDA NOTES** menu without Nintendo Account sign-in.
-     - `nn::fs::MountSaveData` → captures the `"save"` mount so the bridge can read `progress.sav` on save events.
-     - `nn::ro::LoadModule` → intercepts `libPorterDll` loading and installs the `porter::global::*` hooks.
-2. **Redirecting `libPorterDll` Over LAN:**
-   - **Environment / Auth:** `Initialize`, `Connect`, `IsAuthorized`, `GetCredentials` succeed offline.
-   - **Live Telemetry (UDP `:8766`):** `SendConcierge` streams Link's live `(X, Y, Z)` coordinates, facing vector, and layer (Sky / Surface / Depths).
-   - **Save & Flag Sync (HTTP `:8765`):** `SendSaveFlags` and `sync_newest_save_http()` push `progress.sav` and live flag bitfields whenever TOTK saves.
-   - **Item Box (HTTP `:8765`):** `InsertItem` / `WithdrawItem` sync items with the local companion.
-   - **Autobuild (HTTP `:8765`):** `CreateCombine` / `GetCombine` upload and retrieve schematics + thumbnails.
-   - **Photo Studio (HTTP `:8765`):** `CreatePhoto` uploads album photos straight to the companion app.
-   - **Voice Memories:** `UpdateVoiceMemory`, `GetVoiceMemoryInfo`, and `ForEachVoiceMemory` are hooked and stubbed for the upcoming Voice Memories update.
-3. **Zero-Config LAN Pairing (UDP `:8767`):**
-   - If `link-notes.ini` is missing or the saved host IP stops responding, the bridge discovers the companion app via the `ZNPAIR` UDP beacon on `:8767`, exchanges/verifies the 256-bit token, and persists `host`, `port`, `http_port`, and `token` to `SD:/kaihen/config/link-notes.ini`.
-4. **Build Variants:**
-   - `subsdk2-release` (`-DS2_DEBUG_LOG=0`): silent release build for normal play.
-   - `subsdk2` (`-DS2_DEBUG_LOG=1`): writes diagnostic logs to `SD:/kaihen/link-notes-bridge.log`.
-
----
-
-## Building from Source
-
-### Switch 2 Bridge (`bridge/`)
-Requires `aarch64-elf-gcc` and `python3` with `lz4` (`pip install lz4`):
-```bash
-cd bridge
-make
-```
-Outputs `bridge/dist/subsdk2` (debug logging enabled) and `bridge/dist/subsdk2-release` (silent release build).
-
-### Android APK (`android/`)
-Requires Android SDK (`build-tools;34.0.0`, `platforms;android-34`) and JDK 17+:
-```bash
-cd android
-./build.sh
-```
-Outputs `android/link-notes-android.apk` (bundles the latest `server/public/` UI and `server/data/` datasets automatically).
-
----
-
 ## Roadmap
 
 - Voice Memories playback (`ForEachVoiceMemory` + audio pack / YouTube player)
-- Optional local AI TTS addon
-- Breath of the Wild Switch 2 Edition support
+- Optional local AI TTS addon *(currently uses native phone TTS)*
+- *Breath of the Wild* (Switch 2 Edition) & *Ocarina of Time* support

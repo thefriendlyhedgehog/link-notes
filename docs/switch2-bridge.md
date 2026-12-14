@@ -1,0 +1,33 @@
+# Switch 2 Bridge Architecture (`subsdk2`)
+
+The Switch 2 component ([`bridge/bridge.c`](../bridge/bridge.c) → `subsdk2`) is a ~28 KB freestanding AArch64 NSO loaded by Kaihen directly into *Tears of the Kingdom — Nintendo Switch 2 Edition* (`0400f2c0115b6000`).
+
+## 1. Boot & Offline Unlock (`bridge_init`)
+On launch, `bridge_init()` locates `main` and `sdk` in memory, reads `SD:/kaihen/config/link-notes.ini` (falling back to legacy `zelda-notes.ini` if present), and patches `main`'s Global Offset Table (GOT):
+
+- **`nn::account::EnsureNetworkServiceAccountAvailable`** — returns success immediately so TOTK unlocks its in-game **ZELDA NOTES** menu offline without Nintendo Account sign-in.
+- **`nn::fs::MountSaveData`** — captures the `"save"` mount so the bridge can read `progress.sav` whenever TOTK saves.
+- **`nn::ro::LoadModule`** — intercepts the moment TOTK dynamically loads `libPorterDll` (Nintendo's Zelda Notes NRO module) and installs the `porter::global::*` hooks.
+
+## 2. Redirecting `libPorterDll` Over LAN
+Once `libPorterDll` loads, all cloud calls are redirected to the local Link Notes companion app (Android or Python server):
+
+| Feature | Hooked Symbols | Transport |
+| --- | --- | --- |
+| Auth & Session | `Initialize`, `Connect`, `IsAuthorized`, `GetCredentials` | Local (offline) |
+| Live Telemetry | `SendConcierge` (Link `X, Y, Z`, heading, Sky / Surface / Depths) | UDP `:8766` |
+| Save & Flag Sync | `SendSaveFlags`, `sync_newest_save_http()` (`progress.sav`) | HTTP `:8765` |
+| Item Box | `InsertItem`, `WithdrawItem` | HTTP `:8765` |
+| Autobuild Sharing | `CreateCombine`, `GetCombine` (schematics + thumbnails) | HTTP `:8765` |
+| Photo Studio | `CreatePhoto` (in-game album exports) | HTTP `:8765` |
+| Voice Memories | `UpdateVoiceMemory`, `GetVoiceMemoryInfo`, `ForEachVoiceMemory` | Stubbed (upcoming) |
+
+## 3. Zero-Config LAN Pairing (UDP `:8767`)
+If `link-notes.ini` is missing or the saved companion IP stops responding:
+1. The bridge broadcasts/listens on UDP `:8767` for the companion app's `ZNPAIR` beacon.
+2. It exchanges or verifies the 256-bit shared token.
+3. It persists `host`, `port`, `http_port`, and `token` directly to `SD:/kaihen/config/link-notes.ini` via Kaihen's SD filesystem service.
+
+## 4. Build Variants
+- **`subsdk2-release`** (`-DS2_DEBUG_LOG=0`) — silent release build recommended for normal play.
+- **`subsdk2`** (`-DS2_DEBUG_LOG=1`) — writes diagnostic logs to `SD:/kaihen/link-notes-bridge.log`.
