@@ -6,9 +6,15 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 
 ## Screenshots
 
+### Phone / Cover Screen
 | Home Launcher | Live Map & GPS | Play Data & Medals | Zero-Config Pairing |
 | :---: | :---: | :---: | :---: |
 | <img src="docs/screenshots/home.png" alt="Link Notes Home Launcher" width="210" /> | <img src="docs/screenshots/map.png" alt="Live Map and GPS Navigation" width="210" /> | <img src="docs/screenshots/playdata.png" alt="Play Data and Link Notes Medals" width="210" /> | <img src="docs/screenshots/pairing.png" alt="Zero-Config Switch 2 Pairing" width="210" /> |
+
+### Tablet / Unfolded View
+| Home Launcher (Tablet) | Live Map & GPS (Tablet) |
+| :---: | :---: |
+| <img src="docs/screenshots/unfolded-home.png" alt="Link Notes Home Launcher (Unfolded)" width="420" /> | <img src="docs/screenshots/unfolded-map.png" alt="Live Map and GPS (Unfolded)" width="420" /> |
 
 ---
 
