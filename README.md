@@ -4,6 +4,12 @@ A **100% local, offline-capable companion app & Switch 2 bridge** for *The Legen
 
 Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi without requiring a Nintendo Account sign-in or cloud servers, and pairs directly with a standalone Android app (no PC required) or an optional local Python server.
 
+## Screenshots
+
+| Home Launcher | Live Map & GPS | Play Data & Medals | Zero-Config Pairing |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/home.png" alt="Link Notes Home Launcher" width="210" /> | <img src="docs/screenshots/map.png" alt="Live Map and GPS Navigation" width="210" /> | <img src="docs/screenshots/playdata.png" alt="Play Data and Link Notes Medals" width="210" /> | <img src="docs/screenshots/pairing.png" alt="Zero-Config Switch 2 Pairing" width="210" /> |
+
 ---
 
 ## Features (v1.0.0)
