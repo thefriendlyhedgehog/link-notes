@@ -81,6 +81,7 @@ typedef Result (*FnFsSize)(s64 *, FsFileHandle);
 typedef Result (*FnFsRead)(u64 *, FsFileHandle, s64, void *, u64);
 typedef void   (*FnFsClose)(FsFileHandle);
 typedef Result (*FnMountSave)(const char *, const void *);
+typedef void   (*FnUnmount)(const char *);
 
 static Module g_modules[MaxModules];
 static u32 g_module_count;
@@ -113,7 +114,9 @@ static FnFsSize       g_nn_fs_size;
 static FnFsRead       g_nn_fs_read;
 static FnFsClose      g_nn_fs_close;
 static FnMountSave    g_orig_mount_save;
+static FnUnmount      g_orig_unmount;
 static char           g_save_mount[16];
+static volatile u32   g_save_mounted;
 
 static u8 g_sock_pool[0x100000] __attribute__((aligned(0x1000)));
 static u8 g_io_buf[16384] __attribute__((aligned(16)));
@@ -941,11 +944,16 @@ static int http_get_binary(const char *path, u8 *out_buf, u32 out_cap) {
 }
 
 static void sync_newest_save_http(void) {
-    if (!g_token[0] || !g_save_mount[0] || !g_nn_fs_open || !g_nn_fs_size || !g_nn_fs_read || !g_nn_fs_close) return;
+    if (!g_token[0] || !__atomic_load_n(&g_save_mounted, __ATOMIC_ACQUIRE) || !g_save_mount[0]
+        || !g_nn_fs_open || !g_nn_fs_size || !g_nn_fs_read || !g_nn_fs_close) return;
     const u64 now = read_cntvct();
     const u64 min_step = g_tick_freq ? (g_tick_freq * 2u) : 38400000ULL;
     if (g_last_sync_scan_tick && (now - g_last_sync_scan_tick) < min_step) return;
     if (__atomic_exchange_n(&g_sync_busy, 1u, __ATOMIC_ACQ_REL)) return;
+    if (!__atomic_load_n(&g_save_mounted, __ATOMIC_ACQUIRE) || !g_save_mount[0]) {
+        __atomic_store_n(&g_sync_busy, 0u, __ATOMIC_RELEASE);
+        return;
+    }
     g_last_sync_scan_tick = now;
 
     int best_slot = -1;
@@ -1922,19 +1930,36 @@ static void install_porter_hooks(void) {
 
 static Result hook_mount_save(const char *name, const void *uid) {
     const Result rc = g_orig_mount_save ? g_orig_mount_save(name, uid) : 0;
-    if (rc == 0 && name && !g_save_mount[0] && is_readable((u64)(uintptr_t)name, 1u)) {
+    if (rc == 0 && name && is_readable((u64)(uintptr_t)name, 1u)) {
         u32 i = 0;
         while (i + 1u < sizeof(g_save_mount) && name[i]) {
             g_save_mount[i] = name[i];
             i++;
         }
         g_save_mount[i] = 0;
+        g_last_synced_playtime = 0;
+        __atomic_store_n(&g_save_mounted, 1u, __ATOMIC_RELEASE);
         log_s("porter: MountSaveData=");
         log_s(g_save_mount);
         log_s("\n");
         flush_log();
     }
     return rc;
+}
+
+static void hook_unmount(const char *name) {
+    if (name && g_save_mount[0] && is_readable((u64)(uintptr_t)name, 1u) && str_eq(name, g_save_mount)) {
+        __atomic_store_n(&g_save_mounted, 0u, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&g_sync_busy, __ATOMIC_ACQUIRE)) {
+            __asm__ volatile("yield");
+        }
+        log_s("porter: Unmount=");
+        log_s(g_save_mount);
+        log_s("\n");
+        flush_log();
+        g_save_mount[0] = 0;
+    }
+    if (g_orig_unmount) g_orig_unmount(name);
 }
 
 static Result hook_load_module(void *out_mod, const void *nro, void *bss, u64 bss_size, int flag) {
@@ -1970,15 +1995,20 @@ void bridge_init(void) {
         g_sdk_idx, "_ZN2nn2ro18LookupModuleSymbolEPmPKNS0_6ModuleEPKc");
     g_orig_mount_save = (FnMountSave)find_export_in(
         g_sdk_idx, "_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE");
+    g_orig_unmount = (FnUnmount)find_export_in(
+        g_sdk_idx, "_ZN2nn2fs7UnmountEPKc");
 
     if (g_orig_load_module) {
-        const GotHook boot_hooks[] = {
-            {"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE", (void *)hook_ensure_nsa},
-            {"_ZN2nn4nifm18IsNetworkAvailableEv", (void *)hook_ret_one},
-            {"_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmi", (void *)hook_load_module},
-            {"_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", (void *)hook_mount_save},
-        };
-        patch_main_got(boot_hooks, g_orig_mount_save ? ARRAY_LEN(boot_hooks) : 3u, 1);
+        GotHook boot_hooks[5];
+        u32 n_boot = 0;
+        boot_hooks[n_boot++] = (GotHook){"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE", (void *)hook_ensure_nsa};
+        boot_hooks[n_boot++] = (GotHook){"_ZN2nn4nifm18IsNetworkAvailableEv", (void *)hook_ret_one};
+        boot_hooks[n_boot++] = (GotHook){"_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmi", (void *)hook_load_module};
+        if (g_orig_mount_save)
+            boot_hooks[n_boot++] = (GotHook){"_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", (void *)hook_mount_save};
+        if (g_orig_unmount)
+            boot_hooks[n_boot++] = (GotHook){"_ZN2nn2fs7UnmountEPKc", (void *)hook_unmount};
+        patch_main_got(boot_hooks, n_boot, 1);
     } else {
         log_s("porter-s2-bridge: LoadModule export missing in sdk!\n");
         flush_log();
