@@ -17,14 +17,18 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.security.SecureRandom;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -602,6 +606,22 @@ public final class LocalServer {
             return;
         }
 
+        if ("/api/autobuilds/import-hyruleworks".equals(path)) {
+            JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            String urlOrId = req.optString("url", "").trim();
+            if (urlOrId.isEmpty()) {
+                sendJson(out, 400, "{\"error\":\"Enter a HyruleWorks URL or build ID\"}");
+                return;
+            }
+            try {
+                JSONObject rec = importHyruleWorks(urlOrId);
+                sendJson(out, 200, rec.toString());
+            } catch (Exception ex) {
+                sendJson(out, 400, new JSONObject().put("error", ex.getMessage() != null ? ex.getMessage() : "Import failed").toString());
+            }
+            return;
+        }
+
         if ("/api/autobuilds".equals(path)) {
             JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
             JSONObject rec = new JSONObject();
@@ -981,6 +1001,102 @@ public final class LocalServer {
             writeJsonArrayFile(new File(dataDir, "autobuilds.json"), autobuilds);
         }
         return id;
+    }
+
+    private byte[] httpGetBytes(String urlStr) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(15000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("User-Agent", "LinkNotes/1.1");
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) {
+            throw new IOException("HTTP " + code + " fetching " + urlStr);
+        }
+        try (InputStream is = conn.getInputStream()) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+            return baos.toByteArray();
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private JSONObject importHyruleWorks(String urlOrId) throws Exception {
+        String pageUrl = urlOrId;
+        if (urlOrId.matches("\\d+")) {
+            pageUrl = "https://www.hyruleworks.com/builds/" + urlOrId;
+        } else if (!urlOrId.startsWith("http://") && !urlOrId.startsWith("https://")) {
+            pageUrl = "https://" + urlOrId;
+        }
+
+        String caiUrl = pageUrl.toLowerCase().contains(".cai") ? pageUrl : null;
+        String buildName = "HyruleWorks Build";
+        if (caiUrl == null) {
+            String html = new String(httpGetBytes(pageUrl), StandardCharsets.UTF_8);
+            Matcher tm = Pattern.compile("<title[^>]*>(.*?)(?:\\s*\\||</title>)", Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(html);
+            if (tm.find()) {
+                String t = tm.group(1).replaceAll("\\s+", " ").trim();
+                if (!t.isEmpty()) buildName = t;
+            }
+            Matcher cm = Pattern.compile("https://[^\\s\"'<>\\\\]+\\.cai").matcher(html);
+            if (!cm.find()) {
+                throw new IOException("No .cai blueprint found on that HyruleWorks page");
+            }
+            caiUrl = cm.group(0);
+        }
+
+        byte[] raw = httpGetBytes(caiUrl);
+        if (raw.length < 6688 || raw[0] != 'C' || raw[1] != 'm' || raw[2] != 'b' || raw[3] != 'A' || raw[4] != 'c' || raw[5] != 't') {
+            throw new IOException("Downloaded file is not a valid CmbAct .cai (" + raw.length + " B)");
+        }
+
+        byte[] bodyBytes = new byte[6688];
+        System.arraycopy(raw, 0, bodyBytes, 0, 6688);
+        JSONArray camPos = new JSONArray();
+        JSONArray camAt = new JSONArray();
+        if (raw.length >= 6712) {
+            for (int i = 0; i < 3; i++) {
+                int o = 6688 + i * 4;
+                camPos.put((raw[o] & 0xFFL) | ((raw[o+1] & 0xFFL) << 8) | ((raw[o+2] & 0xFFL) << 16) | ((raw[o+3] & 0xFFL) << 24));
+            }
+            for (int i = 0; i < 3; i++) {
+                int o = 6700 + i * 4;
+                camAt.put((raw[o] & 0xFFL) | ((raw[o+1] & 0xFFL) << 8) | ((raw[o+2] & 0xFFL) << 16) | ((raw[o+3] & 0xFFL) << 24));
+            }
+        } else {
+            for (int i = 0; i < 3; i++) { camPos.put(0); camAt.put(0); }
+        }
+
+        int actorCount = raw[9] & 0xFF;
+        String rid = uuid12();
+        autobuildsDir.mkdirs();
+        writeFileBytes(new File(autobuildsDir, rid + ".bin"), bodyBytes);
+
+        JSONObject rec = new JSONObject();
+        rec.put("id", rid);
+        rec.put("name", buildName);
+        rec.put("parts", "HyruleWorks (" + actorCount + " parts, 6688 B)");
+        rec.put("cost", actorCount * 3);
+        rec.put("notes", pageUrl);
+        rec.put("body_size", 6688);
+        rec.put("has_blob", true);
+        rec.put("has_thumb", false);
+        rec.put("thumb_ext", "");
+        rec.put("camera_pos_u32", camPos);
+        rec.put("camera_at_u32", camAt);
+        rec.put("will_receive", true);
+        rec.put("source", "hyruleworks");
+        rec.put("created_at", nowIso());
+
+        synchronized (lock) {
+            autobuilds = prepend(autobuilds, rec);
+            sharingRev++;
+            writeJsonArrayFile(new File(dataDir, "autobuilds.json"), autobuilds);
+        }
+        return rec;
     }
 
     private byte[] bridgeCombineGetBlob(String id) throws Exception {

@@ -1461,6 +1461,26 @@
       $("ib-bonus").value = "";
       await loadSharingData();
     });
+    $("btn-ab-hw-import").addEventListener("click", async () => {
+      const url = $("ab-hw-url").value.trim();
+      if (!url) return;
+      const st = $("ab-hw-status");
+      st.textContent = "Downloading blueprint from HyruleWorks…";
+      try {
+        const res = await fetch("/api/autobuilds/import-hyruleworks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Import failed");
+        st.textContent = `Imported "${data.name}" — queued to Receive in TOTK!`;
+        $("ab-hw-url").value = "";
+        await loadSharingData();
+      } catch (err) {
+        st.textContent = `Error: ${err.message}`;
+      }
+    });
     $("btn-ab-add").addEventListener("click", async () => {
       const name = $("ab-name").value.trim();
       if (!name) return;

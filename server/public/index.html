@@ -83,7 +83,7 @@
               </span>
               <span class="tile-label">Voice Memories</span>
             </button>
-            <button class="launcher-tile tile-item" data-go-tab="sharing" data-scroll="itembox-list">
+            <button class="launcher-tile tile-item" data-go-tab="sharing">
               <span class="tile-icon">
                 <svg viewBox="0 0 64 64" fill="none">
                   <path d="M2 22Q14 10 28 20T62 14M2 46Q18 54 34 40T62 48M20 2Q12 22 24 36T16 62M44 2Q54 20 40 38T50 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
@@ -104,7 +104,7 @@
               </span>
               <span class="tile-label">Item Sharing</span>
             </button>
-            <button class="launcher-tile tile-build" data-go-tab="sharing" data-scroll="autobuild-list">
+            <button class="launcher-tile tile-build" data-go-tab="autobuild">
               <span class="tile-icon">
                 <svg viewBox="0 0 64 64" fill="none">
                   <path d="M2 16Q20 26 36 14T62 24M2 42Q16 32 32 48T62 38M16 2Q28 18 14 36T26 62M48 2Q36 22 52 40T40 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
@@ -113,7 +113,7 @@
               </span>
               <span class="tile-label">Autobuild Sharing</span>
             </button>
-            <button class="launcher-tile tile-photo" data-go-tab="sharing" data-scroll="photo-grid">
+            <button class="launcher-tile tile-photo" data-go-tab="photos">
               <span class="tile-icon">
                 <svg viewBox="0 0 64 64" fill="none">
                   <path d="M2 18Q18 8 34 20T62 14M2 46Q16 54 32 42T62 50M16 2Q26 22 14 40T24 62M48 2Q38 20 50 42T42 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
@@ -392,11 +392,21 @@
             </div>
             <div id="itembox-list" class="checklist-list" style="margin-top:10px"></div>
           </div>
+        </div>
+      </section>
 
+      <!-- TAB: AUTOBUILD SHARING -->
+      <section id="view-autobuild" class="view">
+        <div class="panel-wrap">
           <div class="sync-card">
             <h3>Autobuild Blueprints</h3>
             <p class="muted">Save your favorite Zonai contraption recipes, Zonaite costs, and notes.</p>
             <div class="inline-form">
+              <input id="ab-hw-url" type="text" placeholder="HyruleWorks URL or ID (e.g. 160)" />
+              <button id="btn-ab-hw-import" class="btn-primary">Import &amp; Queue</button>
+            </div>
+            <div id="ab-hw-status" class="muted" style="font-size:12px;margin-top:4px"></div>
+            <div class="inline-form" style="margin-top:8px">
               <input id="ab-name" type="text" placeholder="Blueprint (e.g. Hoverbike MK2)" />
               <input id="ab-cost" type="number" min="0" value="9" placeholder="Zonaite" />
               <input id="ab-parts" type="text" placeholder="Parts (2x Fan, 1x Control Stick)" />
@@ -404,7 +414,12 @@
             </div>
             <div id="autobuild-list" class="checklist-list" style="margin-top:10px"></div>
           </div>
+        </div>
+      </section>
 
+      <!-- TAB: PHOTO STUDIO -->
+      <section id="view-photos" class="view">
+        <div class="panel-wrap">
           <div class="sync-card">
             <h3>Photo Studio Album</h3>
             <p class="muted">Photos uploaded from TOTK's in-game ZELDA NOTES album appear here automatically.</p>

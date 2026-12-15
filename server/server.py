@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
 import save_parser
 
@@ -548,6 +549,75 @@ class AppState:
                 self.itembox = [it for it in self.itembox if it.get("id") not in id_set]
                 self.sharing_rev += 1
                 _write_json_list(ITEMBOX_PATH, self.itembox)
+
+    def import_hyruleworks(self, url_or_id: str) -> dict[str, Any]:
+        s = url_or_id.strip()
+        if not s:
+            raise ValueError("Enter a HyruleWorks URL or build ID")
+        if s.isdigit():
+            page_url = f"https://www.hyruleworks.com/builds/{s}"
+        elif not s.startswith(("http://", "https://")):
+            page_url = f"https://{s}"
+        else:
+            page_url = s
+
+        def fetch(u: str) -> bytes:
+            req = Request(u, headers={"User-Agent": "LinkNotes/1.1"})
+            with urlopen(req, timeout=15) as resp:
+                return resp.read()
+
+        cai_url = page_url if ".cai" in page_url.lower() else None
+        build_name = "HyruleWorks Build"
+        if cai_url is None:
+            html = fetch(page_url).decode("utf-8", errors="replace")
+            tm = re.search(r"<title[^>]*>(.*?)(?:\s*\||</title>)", html, re.I | re.S)
+            if tm:
+                t = re.sub(r"\s+", " ", tm.group(1)).strip()
+                if t:
+                    build_name = t
+            cm = re.search(r"https://[^\s\"'<>\\]+\.cai", html)
+            if not cm:
+                raise ValueError("No .cai blueprint found on that HyruleWorks page")
+            cai_url = cm.group(0)
+
+        raw = fetch(cai_url)
+        if len(raw) < 6688 or raw[:6] != b"CmbAct":
+            raise ValueError(f"Downloaded file is not a valid CmbAct .cai ({len(raw)} B)")
+
+        body_bytes = raw[:6688]
+        if len(raw) >= 6712:
+            cam_pos = list(struct.unpack_from("<3I", raw, 6688))
+            cam_at = list(struct.unpack_from("<3I", raw, 6700))
+        else:
+            cam_pos = [0, 0, 0]
+            cam_at = [0, 0, 0]
+
+        actor_count = raw[9]
+        rid = uuid.uuid4().hex[:12]
+        AUTOBUILDS_BIN_DIR.mkdir(parents=True, exist_ok=True)
+        (AUTOBUILDS_BIN_DIR / f"{rid}.bin").write_bytes(body_bytes)
+
+        rec = {
+            "id": rid,
+            "name": build_name[:80],
+            "parts": f"HyruleWorks ({actor_count} parts, 6688 B)",
+            "cost": actor_count * 3,
+            "notes": page_url[:400],
+            "body_size": 6688,
+            "has_blob": True,
+            "has_thumb": False,
+            "thumb_ext": "",
+            "camera_pos_u32": cam_pos,
+            "camera_at_u32": cam_at,
+            "will_receive": True,
+            "source": "hyruleworks",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        with self.lock:
+            self.autobuilds.insert(0, rec)
+            self.sharing_rev += 1
+            _write_json_list(AUTOBUILDS_PATH, self.autobuilds)
+        return rec
 
     def bridge_combine_create(self, raw: bytes) -> dict[str, Any]:
         if len(raw) < 40:
@@ -1231,6 +1301,15 @@ class NotesHandler(BaseHTTPRequestHandler):
                 self._send_json(200, live)
             except (ValueError, TypeError) as exc:
                 self._send_json(400, {"error": f"Invalid telemetry payload: {exc}"})
+            return
+
+        if path == "/api/autobuilds/import-hyruleworks":
+            try:
+                payload = json.loads(body.decode("utf-8")) if body else {}
+                rec = STATE.import_hyruleworks(str(payload.get("url") or ""))
+                self._send_json(200, rec)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc) or "Import failed"})
             return
 
         if path in ("/api/notes", "/api/itembox", "/api/autobuilds"):
