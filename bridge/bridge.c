@@ -82,6 +82,9 @@ typedef Result (*FnFsRead)(u64 *, FsFileHandle, s64, void *, u64);
 typedef void   (*FnFsClose)(FsFileHandle);
 typedef Result (*FnMountSave)(const char *, const void *);
 typedef void   (*FnUnmount)(const char *);
+typedef Result (*FnExtendSave)(const void *, s64, s64);
+typedef Result (*FnGetSaveSize)(s64 *, s64 *, const void *);
+typedef Result (*FnCreateCache)(int, s64, s64);
 
 static Module g_modules[MaxModules];
 static u32 g_module_count;
@@ -115,6 +118,9 @@ static FnFsRead       g_nn_fs_read;
 static FnFsClose      g_nn_fs_close;
 static FnMountSave    g_orig_mount_save;
 static FnUnmount      g_orig_unmount;
+static FnExtendSave   g_orig_extend_save;
+static FnGetSaveSize  g_orig_get_save_size;
+static FnCreateCache  g_orig_create_cache;
 static char           g_save_mount[16];
 static volatile u32   g_save_mounted;
 
@@ -1962,6 +1968,32 @@ static void hook_unmount(const char *name) {
     if (g_orig_unmount) g_orig_unmount(name);
 }
 
+static Result hook_create_cache(int index, s64 size, s64 journal_size) {
+    s64 req_size = size;
+    if (req_size > 0x33b0000) {
+        req_size = 0x33b0000;
+        log_x("porter: clamp CreateCacheStorage=", (u64)size);
+        log_x(" -> ", (u64)req_size);
+        log_s("\n");
+        flush_log();
+    }
+    return g_orig_create_cache ? g_orig_create_cache(index, req_size, journal_size) : 0;
+}
+
+static Result hook_extend_save(const void *uid, s64 save_sz, s64 journal_sz) {
+    s64 cur_save = 0, cur_journal = 0;
+    if (g_orig_get_save_size && g_orig_get_save_size(&cur_save, &cur_journal, uid) == 0) {
+        if (save_sz <= cur_save && journal_sz <= cur_journal) {
+            log_x("porter: skip ExtendSaveData save=", (u64)save_sz);
+            log_x(" cur=", (u64)cur_save);
+            log_s("\n");
+            flush_log();
+            return 0;
+        }
+    }
+    return g_orig_extend_save ? g_orig_extend_save(uid, save_sz, journal_sz) : 0;
+}
+
 static Result hook_load_module(void *out_mod, const void *nro, void *bss, u64 bss_size, int flag) {
     const Result rc = g_orig_load_module ? g_orig_load_module(out_mod, nro, bss, bss_size, flag) : 0;
     if (!rc) {
@@ -1997,9 +2029,15 @@ void bridge_init(void) {
         g_sdk_idx, "_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE");
     g_orig_unmount = (FnUnmount)find_export_in(
         g_sdk_idx, "_ZN2nn2fs7UnmountEPKc");
+    g_orig_extend_save = (FnExtendSave)find_export_in(
+        g_sdk_idx, "_ZN2nn2fs14ExtendSaveDataERKNS_7account3UidEll");
+    g_orig_get_save_size = (FnGetSaveSize)find_export_in(
+        g_sdk_idx, "_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE");
+    g_orig_create_cache = (FnCreateCache)find_export_in(
+        g_sdk_idx, "_ZN2nn2fs18CreateCacheStorageEill");
 
     if (g_orig_load_module) {
-        GotHook boot_hooks[5];
+        GotHook boot_hooks[8];
         u32 n_boot = 0;
         boot_hooks[n_boot++] = (GotHook){"_ZN2nn7account36EnsureNetworkServiceAccountAvailableERKNS0_10UserHandleE", (void *)hook_ensure_nsa};
         boot_hooks[n_boot++] = (GotHook){"_ZN2nn4nifm18IsNetworkAvailableEv", (void *)hook_ret_one};
@@ -2008,6 +2046,10 @@ void bridge_init(void) {
             boot_hooks[n_boot++] = (GotHook){"_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", (void *)hook_mount_save};
         if (g_orig_unmount)
             boot_hooks[n_boot++] = (GotHook){"_ZN2nn2fs7UnmountEPKc", (void *)hook_unmount};
+        if (g_orig_create_cache)
+            boot_hooks[n_boot++] = (GotHook){"_ZN2nn2fs18CreateCacheStorageEill", (void *)hook_create_cache};
+        if (g_orig_extend_save)
+            boot_hooks[n_boot++] = (GotHook){"_ZN2nn2fs14ExtendSaveDataERKNS_7account3UidEll", (void *)hook_extend_save};
         patch_main_got(boot_hooks, n_boot, 1);
     } else {
         log_s("porter-s2-bridge: LoadModule export missing in sdk!\n");
