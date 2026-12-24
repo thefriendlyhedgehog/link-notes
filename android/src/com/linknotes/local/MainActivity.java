@@ -12,6 +12,9 @@ import android.provider.MediaStore;
 import android.speech.tts.TextToSpeech;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -24,6 +27,8 @@ import java.io.OutputStream;
 
 public final class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQ = 42;
+    private static final int MIC_REQ = 43;
+    private PermissionRequest pendingMic;
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
     private TextToSpeech tts;
@@ -144,6 +149,29 @@ public final class MainActivity extends Activity {
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
+            // Microphone for voice notes: only our own page, and only audio.
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> {
+                    boolean audioOnly = request.getResources().length == 1
+                            && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(request.getResources()[0]);
+                    if (!audioOnly || !"127.0.0.1".equals(request.getOrigin().getHost())) {
+                        request.deny();
+                    } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(request.getResources());
+                    } else {
+                        if (pendingMic != null) pendingMic.deny();
+                        pendingMic = request;
+                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_REQ);
+                    }
+                });
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (request == pendingMic) pendingMic = null;
+            }
+
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
                 if (filePathCallback != null) filePathCallback.onReceiveValue(null);
@@ -160,6 +188,16 @@ public final class MainActivity extends Activity {
 
         setContentView(webView);
         webView.loadUrl("http://127.0.0.1:" + LocalServer.HTTP_PORT + "/");
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != MIC_REQ || pendingMic == null) return;
+        PermissionRequest request = pendingMic;
+        pendingMic = null;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) request.grant(request.getResources());
+        else request.deny();
     }
 
     @Override

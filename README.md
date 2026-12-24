@@ -28,6 +28,8 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 - **Live Navigation & Voice GPS:** Real-time Link position (`X, Y, Z`, heading, Sky / Surface / Depths layer) streamed over LAN UDP (`:8766`) onto an interactive map with native Android TTS turn-by-turn guidance (full cardinal directions & elevation).
 - **Auto Save Sync & 100% Tracker:** Automatically syncs `progress.sav` whenever TOTK saves to update completion %, shrines, lightroots, koroks, bubbul gems, caves, wells, Addison signs, monsters, and clickable Medals with auto-layering.
 - **Mod Chests (Optional Overlay):** Shows 282 outfit and treasure chests added or refilled by *Tears of Ecstasy*, *Depths of the Kingdom*, *The Second Quest*, *Weapons of Legend Redux*, and *Legacy Dungeon Items* as regular map items. Each mod turns on by itself when your save contains it; switch it to On or Off under *Filters → Mods*. Base-game completion is never affected.
+- **Spoiler-Free Map:** Covers the parts you haven't revealed, as in the game: clouds over the Surface and Sky until you activate that region's Skyview Tower, and darkness in the Depths until you light the nearby Lightroot. Item names stay hidden too.
+- **Map Notes with Voice:** Pin your own notes anywhere, with an optional voice recording (up to 2 minutes) and a small map picture of the spot. Recordings stay on your device.
 - **Item Box (Deposit & Withdraw):** Send weapons, shields, bows, and materials to/from TOTK with 1,496 English item names, plus an optional **Cheater Mode** toggle to withdraw without consuming stock.
 - **Autobuild Sharing:** Save, preview thumbnails, and send Autobuild schematics back to TOTK.
 - **Photo Studio:** Photos shared from TOTK's in-game album appear automatically and can be opened/saved straight to your Android Gallery.
@@ -36,21 +38,40 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 
 ## Quick Start for Testers
 
-> **⚠ 90DNS Warning:** Always verify **90DNS** is active on your Switch 2 Wi-Fi before connecting — without it, the system update supernag will block your Kaihen entry method. See the [NH Switch Guide — Blocking Nintendo](https://nh-server.github.io/switch-guide/extras/blocking_nintendo/).
+### Before you start
+Link Notes doesn't set up homebrew for you. You need to do these steps yourself first, using the official guides:
+
+1. **Read the [Switch 2 Guide](https://switch2.cfw.guide/) before you touch the console**, including its [Get Started](https://switch2.cfw.guide/get-started/) page. It covers supported firmware (23.0.1), the entry-point games and the real risk of bricking your console.
+2. **Block Nintendo's servers.** If your console reaches them, Nintendo can block the entry-point games and you lose homebrew. The guide's safest option is an [isolated 90DNS network on a Pico W](https://switch2.cfw.guide/using-90dns-on-pico-w/). [90DNS](https://gitlab.com/a/90dns) on your normal Wi-Fi also works, but some internet providers bypass it. Your phone and console must be on the same network for Link Notes to connect.
+3. **Install and start Kaihen** by following the [guide](https://switch2.cfw.guide/). Only download it from the [official Kaihen releases](https://github.com/ouncebrew/kaihen/releases/latest), as fake copies are going around. Kaihen has to be started again after every console restart. See [Using Kaihen](https://switch2.cfw.guide/using-kaihen/).
+4. **Have *Tears of the Kingdom – Nintendo Switch 2 Edition*** installed and starting normally.
 
 ### 1. Install the Switch 2 Bridge (`subsdk2`)
-1. Download `subsdk2-release` (or `subsdk2` for debug logs) from the [Releases](https://github.com/thefriendlyhedgehog/link-notes/releases) page.
-2. Copy it to your Switch 2 SD card as `subsdk2`:
+1. Download `subsdk2` from the [Releases](https://github.com/thefriendlyhedgehog/link-notes/releases) page.
+2. Copy it to your Switch 2 SD card (no renaming needed):
    ```
    SD:/kaihen/contents/0400f2c0115b6000/exefs/subsdk2
    ```
 
 ### 2. Install the Android Companion App (Standalone — No PC Needed)
 1. Download `link-notes-android.apk` from [Releases](https://github.com/thefriendlyhedgehog/link-notes/releases) and install it on Android 8.0+ (API 26+).
-2. Open **Link Notes**, confirm 90DNS is active on your Switch 2, and tap **Pair Switch 2 (Zero-Config)**.
+2. Open **Link Notes**, check that Nintendo's servers are still blocked on your Switch 2, and tap **Pair Switch 2 (Zero-Config)**.
 3. Launch TOTK on Switch 2 on the same Wi-Fi network — it pairs automatically.
 
 *(Prefer a desktop browser instead? See [Building & Running the Local Server](docs/building.md#local-python-server-server).)*
+
+### 3. Mods (Optional)
+Link Notes works without any mods. If you use one of these, its chests appear on the map by themselves. Get each mod from its own page and follow its instructions:
+
+| Mod | Where to get it |
+| --- | --- |
+| Depths of the Kingdom | [GameBanana](https://gamebanana.com/mods/578624) |
+| The Second Quest | [GameBanana](https://gamebanana.com/mods/479009) |
+| Weapons of Legend Redux | [GameBanana](https://gamebanana.com/mods/632271) |
+| Legacy Dungeon Items | [GameBanana](https://gamebanana.com/mods/693923) |
+| Zelda Gone Wild: Tears of Ecstasy (adult content, 18+) | [Official site](https://tears-of-ecstasy.github.io/) |
+
+To run several mods together, merge them with [TKMM](https://tkmm.org).
 
 ---
 
@@ -69,6 +90,6 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 
 ## Roadmap
 
-- Voice Memories playback (`ForEachVoiceMemory` + audio pack / YouTube player)
+- Voice Memories playback *(not working yet: the page in the app only has a sample of the places, and no recordings)*
 - Optional local AI TTS addon *(currently uses native phone TTS)*
 - *Breath of the Wild* (Switch 2 Edition) & *Ocarina of Time* support

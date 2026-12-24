@@ -14,16 +14,22 @@ void __wrap___gxx_personality_v0() {}
 
 namespace {
 
-constexpr size_t Rows = 15;
+constexpr size_t Rows = 15, LaterRows = 4;
 constexpr const char *LayerName[] = {"Surface", "Sky", "Depths"};
 constexpr const char *LayerPhrase[] = {"on the Surface", "in the Sky", "in the Depths"};
 
 std::string meters(float d) { return std::to_string(std::lround(d)) + "m"; }
 
-std::string heightText(const chests::Chest &c) {
-    const float up = c.y - g_model.pos.y;
-    return std::fabs(up) < 3.f ? "level with you" : meters(std::fabs(up)) + (up > 0 ? " above" : " below");
+// How far to climb or go down: "\u2193 57m".
+template <typename P> // a Chest or a Vec3
+std::string heightText(const P &to) {
+    const float up = to.y - g_model.pos.y;
+    return std::fabs(up) < 2.f ? "level" : (up > 0 ? "\u2191 " : "\u2193 ") + meters(std::fabs(up));
 }
+
+// Distance and direction on the map: "183m SW".
+template <typename P>
+std::string acrossText(const P &to) { return meters(chests::across(g_model.pos, to)) + " " + chests::compass(g_model.pos, to); }
 
 int layerFilter() { return g_settings.onlyLayer ? g_model.layer : -1; }
 
@@ -48,6 +54,18 @@ tsl::elm::Element *paragraph(std::vector<std::string> lines) {
     });
 }
 
+    // Drawn in screen pixels: with the high-resolution setting on, those are finer than the layout's.
+    void drawArrow(tsl::gfx::Renderer *r, float x, float y, float size, float turn, tsl::Color color) {
+        const float scale = tsl::gfx::Renderer::hidpi() ? 1.5f : 1.f;
+#if TSL_HIDPI
+        tsl::gfx::Renderer::PhysGuard physical;
+#endif
+        arrow::draw(arrow::shape(arrow::Style(g_settings.style)), x * scale, y * scale, size * scale, turn, [&](s32 ax, s32 ay, s32 w, float cover) {
+            const u8 alpha = u8(std::lround(color.a * cover));
+            if (alpha) r->drawRect(ax, ay, w, 1, tsl::Color(color.r, color.g, color.b, alpha));
+        });
+    }
+
 // The GPS panel. The game keeps the buttons; the Ultrahand combo comes back to the list.
 class GpsGui : public tsl::Gui {
 public:
@@ -64,6 +82,7 @@ public:
             ult::layerEdge = 0;
         }
         m_start = armTicksToNs(armGetSystemTick());
+        m_game = runningGame();
     }
 
     bool logoActive() const override { return false; }
@@ -73,9 +92,17 @@ public:
     }
 
     void update() override {
-        svcSleepThread(50'000'000ULL); // about 15 frames a second is plenty and leaves the CPU to the game
+        svcSleepThread(12'000'000ULL); // about 30 frames a second: smooth, and leaves most of the CPU to the game
         g_model.poll();
+        const u64 now = armTicksToNs(armGetSystemTick());
+        if (gameEnded(now)) {
+            tsl::Overlay::get()->close();
+            return;
+        }
+        m_glide.to(g_model.pos, g_model.front, m_frame ? float(now - m_frame) / 1e9f : 0.f);
+        m_frame = now;
         m_target = g_model.havePos() ? g_model.guide.pick(g_model.table, g_model.open, g_model.pos, layerFilter()) : -1;
+        m_door = m_target >= 0 ? m_way.step(g_model.table, m_target, g_model.pos) : -1;
     }
 
     bool handleInput(u64 keysDown, u64 keysHeld, const HidTouchState &, HidAnalogStickState, HidAnalogStickState) override {
@@ -98,7 +125,21 @@ public:
     }
 
 private:
-    static constexpr s32 W = 330, H = 88, Margin = 18;
+    static constexpr s32 W = 356, H = 88, Margin = 18;
+
+    // Process id of the running game, 0 for none. Behind the HOME menu a game still counts as running.
+    static u64 runningGame() {
+        u64 pid = 0;
+        return R_SUCCEEDED(pmdmntGetApplicationProcessId(&pid)) ? pid : 0;
+    }
+
+    // The game this GPS was started in was closed. Looked at once a second, and twice to be sure.
+    bool gameEnded(u64 now) {
+        if (!m_game || now - m_lastLook < 1'000'000'000ULL) return false;
+        m_lastLook = now;
+        m_gone = runningGame() == m_game ? 0 : m_gone + 1;
+        return m_gone >= 2;
+    }
 
     static bool right() { return g_settings.corner == Settings::TopRight || g_settings.corner == Settings::BottomRight; }
     static bool top() { return g_settings.corner == Settings::TopRight || g_settings.corner == Settings::TopLeft; }
@@ -109,35 +150,48 @@ private:
         const s32 y = top() ? Margin : tsl::cfg::FramebufferHeight - H - Margin;
         const auto white = r->a(tsl::Color(0xF, 0xF, 0xF, 0xF));
         const auto grey = r->a(tsl::Color(0xB, 0xB, 0xB, 0xF));
-        const auto gold = r->a(g_model.live ? tsl::Color(0xF, 0xD, 0x4, 0xF) : tsl::Color(0x9, 0x9, 0x9, 0xF));
+        const auto gold = r->a(g_model.live ? g_settings.arrowColor() : tsl::Color(0x9, 0x9, 0x9, 0xF));
         r->drawRoundedRect(x, y, W, H, 12, r->a(tsl::Color(0x0, 0x0, 0x0, 0xB)));
 
         if (m_target < 0) {
             r->drawString(g_model.haveState && g_model.havePos() ? "No chests left here" : g_model.status(), false, x + 16, y + 50, 17, white);
         } else {
             const chests::Chest &c = g_model.table.all[m_target];
-            const float dist = chests::distance(g_model.pos, c);
-            const float turn = chests::bearing(g_model.pos, c) - (g_settings.turnArrow ? chests::heading(g_model.front) : 0.f);
-            chests::arrow(x + 42.f, y + H / 2.f, 27.f, turn, [&](s32 ax, s32 ay, s32 w) { r->drawRect(ax, ay, w, 1, gold); });
+            const chests::Vec3 to = m_door >= 0 ? c.door[m_door] : chests::Vec3{c.x, c.y, c.z};
+            const float dist = chests::distance(g_model.pos, to);
+            const float turn = chests::bearing(m_glide.pos(), to) - (g_settings.turnArrow ? m_glide.way() : 0.f);
+            drawArrow(r, x + 42.f, y + H / 2.f, g_settings.style == arrow::Link ? 30.f : 32.f, turn, gold);
             const s32 tx = x + 84, room = W - 84 - 12;
             r->drawString(r->limitStringLength(g_model.table.text(c.name), false, 17, room), false, tx, y + 25, 17, white);
-            r->drawString(meters(dist) + " " + chests::compass(g_model.pos, c), false, tx, y + 53, 24, gold);
-            std::string extra = dist < 10.f ? "You're here, look around" : heightText(c);
-            if (dist >= 10.f && c.layer != g_model.layer) extra += std::string(", ") + LayerPhrase[c.layer];
+            const s32 used = r->drawString(acrossText(to), false, tx, y + 53, 24, gold).first;
+            r->drawString(heightText(to), false, tx + used + 18, y + 53, 24, white);
+            std::string extra = std::string("From ") + g_model.table.text(g_model.table.mods[c.mod].name);
+            if (m_door >= 0) extra = std::string("Way in: ") + g_model.table.text(c.inside);
+            else if (dist < 10.f) extra = "You're here, look around";
+            else if (c.layer != g_model.layer) extra = std::string("It's ") + LayerPhrase[c.layer];
+            else if (chests::across(g_model.pos, to) < 10.f) extra = to.y > g_model.pos.y ? "Right above you" : "Right below you";
+            else if (c.inside) extra = std::string("Inside: ") + g_model.table.text(c.inside);
             if (!g_model.live) extra = "Position not live";
-            r->drawString(extra, false, tx, y + 76, 15, grey);
+            r->drawString(r->limitStringLength(extra, false, 15, room), false, tx, y + 76, 15, grey);
         }
-        if (armTicksToNs(armGetSystemTick()) - m_start < 8'000'000'000ULL) {
+        const u64 now = armTicksToNs(armGetSystemTick());
+        const bool opened = g_model.justOpened >= 0 && now / 1000000ULL - g_model.justOpenedAt < 6000;
+        if (opened || now - m_start < 8'000'000'000ULL) {
             const s32 hy = top() ? y + H + 8 : y - 38;
             r->drawRoundedRect(x, hy, W, 30, 8, r->a(tsl::Color(0x0, 0x0, 0x0, 0xB)));
-            r->drawString("Ultrahand combo: back to the list", false, x + 14, hy + 21, 15, white);
+            const std::string hint = opened ? std::string("Opened: ") + g_model.table.text(g_model.table.all[g_model.justOpened].name)
+                                            : "Ultrahand combo: back to the list";
+            r->drawString(r->limitStringLength(hint, false, 15, W - 28), false, x + 14, hy + 21, 15, white);
         }
     }
 
     static inline u32 s_oldX = 0, s_oldEdge = 0;
-    int m_target = -1;
+    int m_target = -1, m_door = -1;
+    chests::WayIn m_way;
     bool m_released = false;
-    u64 m_start = 0;
+    u64 m_start = 0, m_frame = 0, m_game = 0, m_lastLook = 0;
+    int m_gone = 0;
+    chests::Glide m_glide;
 };
 
 class SettingsGui : public tsl::Gui {
@@ -153,15 +207,12 @@ public:
         list->addItem(new tsl::elm::CategoryHeader("GPS"));
         toggle(list, "Arrow turns with Link", g_settings.turnArrow);
         list->addItem(paragraph({"On: up means the way Link is facing.", "Off: up is always north."}), 60);
-        auto *corner = new tsl::elm::ListItem("Screen corner", Settings::CornerName[g_settings.corner]);
-        corner->setClickListener([corner](u64 keys) {
-            if (!(keys & HidNpadButton_A)) return false;
-            g_settings.corner = (g_settings.corner + 1) % Settings::CornerCount;
-            g_settings.save();
-            corner->setValue(Settings::CornerName[g_settings.corner]);
-            return true;
-        });
-        list->addItem(corner);
+        choice(list, "Screen corner", g_settings.corner, Settings::CornerCount, [](int i) { return Settings::CornerName[i]; });
+        choice(list, "Arrow style", g_settings.style, arrow::StyleCount, [](int i) { return arrow::StyleName[i]; });
+        choice(list, "Arrow color", g_settings.color, Settings::ColorCount, [](int i) { return Settings::Colors[i].name; });
+        list->addItem(new tsl::elm::CustomDrawer([](tsl::gfx::Renderer *r, s32 x, s32 y, s32 w, s32) {
+            drawArrow(r, x + w / 2.f, y + 50.f, 36.f, 0.6f, r->a(g_settings.arrowColor()));
+        }), 100);
         frame->setContent(list);
         return frame;
     }
@@ -169,6 +220,19 @@ public:
     void update() override { g_model.poll(); }
 
 private:
+    // A setting that goes to its next value with A.
+    static void choice(tsl::elm::List *list, const char *text, int &value, int count, const char *(*name)(int)) {
+        auto *item = new tsl::elm::ListItem(text, name(value));
+        item->setClickListener([item, &value, count, name](u64 keys) {
+            if (!(keys & HidNpadButton_A)) return false;
+            value = (value + 1) % count;
+            g_settings.save();
+            item->setValue(name(value));
+            return true;
+        });
+        list->addItem(item);
+    }
+
     static void toggle(tsl::elm::List *list, const char *text, bool &value) {
         auto *item = new tsl::elm::ToggleListItem(text, value);
         item->setStateChangedListener([&value](bool on) {
@@ -190,7 +254,7 @@ public:
         list->addItem(new tsl::elm::CategoryHeader(g_model.table.text(c.name)));
         auto *go = new tsl::elm::ListItem("Guide me here");
         go->setClickListener([index = m_index](u64 keys) {
-            if (!(keys & HidNpadButton_A)) return false;
+            if (!(keys & HidNpadButton_A) || !isThere(index)) return false;
             g_model.guide.pin(index);
             tsl::changeTo<GpsGui>();
             return true;
@@ -200,6 +264,10 @@ public:
         list->addItem(m_dir = new tsl::elm::ListItem("Direction"));
         list->addItem(m_height = new tsl::elm::ListItem("Height"));
         list->addItem(new tsl::elm::ListItem("Layer", LayerName[c.layer]));
+        if (c.inside) {
+            list->addItem(new tsl::elm::ListItem("Inside", g_model.table.text(c.inside)));
+            if (chests::known(c.door[0])) list->addItem(m_in = new tsl::elm::ListItem("Way in"));
+        }
         list->addItem(new tsl::elm::ListItem("From", g_model.table.text(g_model.table.mods[c.mod].name)));
         if (c.note) list->addItem(paragraph({g_model.table.text(c.note)}), 40);
         frame->setContent(list);
@@ -211,14 +279,21 @@ public:
         if (!m_every.due()) return;
         const chests::Chest &c = g_model.table.all[m_index];
         const bool opened = g_model.haveState && g_model.state.isOpen(c.guid);
-        m_dist->setValue(opened ? "Opened" : meters(chests::distance(g_model.pos, c)));
+        m_dist->setValue(opened ? "Opened" : !isThere(m_index) ? "Not there yet" : meters(chests::across(g_model.pos, c)));
         m_dir->setValue(chests::compass(g_model.pos, c));
         m_height->setValue(heightText(c));
+        if (m_in) {
+            const chests::Vec3 &a = c.door[0], &b = c.door[1];
+            const chests::Vec3 &in = chests::known(b) && chests::distance(g_model.pos, b) < chests::distance(g_model.pos, a) ? b : a;
+            m_in->setValue(acrossText(in) + "  " + heightText(in));
+        }
     }
 
 private:
+    static bool isThere(uint16_t index) { return g_model.state.isThere(g_model.table, g_model.table.all[index]); }
+
     uint16_t m_index;
-    tsl::elm::ListItem *m_dist = nullptr, *m_dir = nullptr, *m_height = nullptr;
+    tsl::elm::ListItem *m_dist = nullptr, *m_dir = nullptr, *m_height = nullptr, *m_in = nullptr;
     Every m_every;
 };
 
@@ -241,6 +316,17 @@ public:
             });
             list->addItem(row);
         }
+        list->addItem(new tsl::elm::CategoryHeader("Not there yet"));
+        list->addItem(paragraph({"These appear later in the story.", "Pick one to see when."}), 56);
+        for (size_t i = 0; i < LaterRows; i++) {
+            auto *row = m_later[i] = new tsl::elm::ListItem("-");
+            row->setClickListener([i](u64 keys) {
+                if (!(keys & HidNpadButton_A) || i >= g_model.later.size()) return false;
+                tsl::changeTo<ChestGui>(g_model.later[i]);
+                return true;
+            });
+            list->addItem(row);
+        }
         frame->setContent(list);
         return frame;
     }
@@ -248,6 +334,8 @@ public:
     void update() override {
         g_model.poll();
         if (!m_every.due()) return;
+        for (size_t i = 0; i < LaterRows; i++)
+            m_later[i]->setText(i < g_model.later.size() ? g_model.table.text(g_model.table.all[g_model.later[i]].name) : "-");
         m_status->setText(g_model.status());
         const int layer = layerFilter();
         size_t left = 0;
@@ -263,7 +351,7 @@ public:
                 continue;
             }
             const chests::Chest &c = g_model.table.all[m_hits[i].index];
-            std::string where = meters(m_hits[i].dist) + " " + chests::compass(g_model.pos, c);
+            std::string where = acrossText(c) + "  " + heightText(c);
             if (layer < 0) where += std::string(" ") + LayerName[c.layer];
             m_rows[i]->setText(g_model.table.text(c.name));
             m_rows[i]->setValue(where);
@@ -284,7 +372,7 @@ private:
     }
 
     tsl::elm::CategoryHeader *m_status = nullptr, *m_count = nullptr;
-    tsl::elm::ListItem *m_rows[Rows] = {};
+    tsl::elm::ListItem *m_rows[Rows] = {}, *m_later[LaterRows] = {};
     std::vector<chests::Hit> m_hits;
     Every m_every;
 };

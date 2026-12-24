@@ -170,6 +170,36 @@ def player_position(buf: bytes, table: dict[int, int]) -> dict[str, Any] | None:
     return {"x": round(x, 1), "y": round(y, 1), "z": round(z, 1), "layer": layer}
 
 
+# Stamps the player put on the in-game map: parallel arrays of icon, position and layer.
+STAMP_TYPE_HASH = 0x14D7F4C4
+STAMP_POS_HASH = 0xF24FC2E7
+STAMP_LAYER_HASH = 0xD2025694
+STAMP_ICONS = {
+    0xB3005873: "sword", 0x9F0D8121: "pot", 0x0A8749F6: "face", 0x57BD0C79: "diamond", 0xC6AA2E79: "heart",
+    0x55511229: "star", 0x0AEDDE59: "chest", 0x3028107D: "skull", 0x51B0BED0: "leaf", 0x8093120E: "crystal",
+}
+STAMP_LAYERS = {0xB1085C38: "sky", 0x24950135: "surface", 0xF0235D8D: "depths"}
+
+
+def map_stamps(buf: bytes, table: dict[int, int]) -> list[dict[str, Any]]:
+    """Stamps on the in-game map, in the order they were placed."""
+    offs = [table.get(h, 0) for h in (STAMP_TYPE_HASH, STAMP_POS_HASH, STAMP_LAYER_HASH)]
+    if not all(0 < o <= len(buf) - 4 for o in offs):
+        return []
+    types, pos, layers = offs
+    count = min(struct.unpack_from("<I", buf, o)[0] for o in offs)
+    if count > 1000 or types + 4 + count * 4 > len(buf) or pos + 4 + count * 8 > len(buf) or layers + 4 + count * 4 > len(buf):
+        return []
+    out: list[dict[str, Any]] = []
+    for i in range(count):
+        icon = STAMP_ICONS.get(struct.unpack_from("<I", buf, types + 4 + i * 4)[0])
+        layer = STAMP_LAYERS.get(struct.unpack_from("<I", buf, layers + 4 + i * 4)[0])
+        x, z = struct.unpack_from("<2f", buf, pos + 4 + i * 8)
+        if icon and layer and abs(x) < 20000 and abs(z) < 20000:
+            out.append({"icon": icon, "x": round(x, 1), "z": round(z, 1), "layer": layer})
+    return out
+
+
 def extract_progress_sav(raw_bytes: bytes) -> tuple[bytes, str]:
     """Accept raw `progress.sav` bytes or a JKSV `.zip` containing `progress.sav`."""
     if len(raw_bytes) >= 4 and struct.unpack_from("<I", raw_bytes, 0)[0] == HEADER_MAGIC:
@@ -318,6 +348,15 @@ def evaluate_mods(
     return list(status.values()), done_ids
 
 
+def later_chests(overlay: dict[str, Any] | None, table: dict[int, int], done: list[str]) -> list[str]:
+    """Mod chests that a quest has yet to make appear."""
+    opened = set(done)
+    return [
+        it["id"] for it in (overlay or {}).get("items", [])
+        if it.get("need") and it["id"] not in opened and table.get(it["need"]["flag"]) not in it["need"]["values"]
+    ]
+
+
 def parse_save_bytes(
     raw_bytes: bytes, items: list[dict[str, Any]], overlay: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -403,6 +442,8 @@ def parse_save_bytes(
         "medals": build_medals(categories, stats),
         "mods": mods,
         "done_ids": done_ids + mod_done_ids,
+        "later_ids": later_chests(overlay, table, mod_done_ids),
+        "stamps": map_stamps(buf, table),
         "discovered_ids": discovered_ids,
     }
 

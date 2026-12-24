@@ -143,6 +143,34 @@ def test_mod_overlay() -> None:
     print("Mod overlay tests passed.")
 
 
+def test_quest_chests_and_stamps() -> None:
+    items = save_parser.load_items(ROOT / "data" / "items.json")
+    overlay = save_parser.load_mods(ROOT / "data" / "mods.json")
+    waiting = [c for c in overlay["items"] if c.get("need")]
+    assert waiting and all(c.get("note") for c in waiting)
+    ids = {c["id"] for c in waiting}
+    parse = lambda raw: save_parser.parse_save_bytes(raw, items, overlay)
+    assert set(parse(build_synthetic_save([], []))["later_ids"]) == ids
+    done = {c["need"]["flag"]: c["need"]["values"][-1] for c in waiting}
+    assert parse(build_synthetic_save(list(done.items()), []))["later_ids"] == []
+    first = waiting[0]
+    assert first["id"] not in parse(build_synthetic_save([], [int(first["guid"])]))["later_ids"]
+
+    # Stamps: slot 0 free, a star in the Depths, an unknown icon.
+    raw = bytearray(build_synthetic_save([(h, 0) for h in (0x14D7F4C4, 0xF24FC2E7, 0xD2025694)], []))
+    arrays = (struct.pack("<4I", 3, 0x7E3D1E46, 0x55511229, 1),
+              struct.pack("<I6f", 3, 0, 0, -2265.25, 1907.5, 1, 1),
+              struct.pack("<4I", 3, 0x24950135, 0xF0235D8D, 0x24950135))
+    for i, a in enumerate(arrays):
+        struct.pack_into("<I", raw, save_parser.TABLE_START + i * 8 + 4, len(raw))
+        raw += a
+    want = [{"icon": "star", "x": -2265.2, "z": 1907.5, "layer": "depths"}]
+    assert parse(bytes(raw))["stamps"] == want, parse(bytes(raw))["stamps"]
+    assert parse(bytes(raw[:-20]))["stamps"] == [] and parse(build_synthetic_save([], []))["stamps"] == []
+    print("Quest chest and stamp tests passed.")
+
+
 if __name__ == "__main__":
     test_parse_raw_and_zip()
     test_mod_overlay()
+    test_quest_chests_and_stamps()

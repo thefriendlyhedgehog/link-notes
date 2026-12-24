@@ -83,6 +83,7 @@
     photos: [],
     serverState: null,
     doneSet: new Set(),
+    laterSet: new Set(),
     discSet: new Set(),
     overrides: JSON.parse(localStorage.getItem("zeldaNotesOverrides") || "{}"),
     heardVoices: new Set(JSON.parse(localStorage.getItem("zeldaNotesVoices") || "[]")),
@@ -132,6 +133,42 @@
       return Boolean(state.overrides[item.id]);
     }
     return state.doneSet.has(item.id);
+  }
+
+  // A chest that a quest has yet to make appear.
+  const isLater = (item) => state.laterSet.has(item.id) && !isDone(item);
+
+  // Shapes for the stamps of the in-game map (24 x 24).
+  const STAMPS = {
+    sword: ["Sword", "M12 2l2.5 3v9h3v2.5h-4V21h-3v-4.5h-4V14h3V5z"],
+    pot: ["Pot", "M4 9h16l-1.5 9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2zM7 4h10v3H7z"],
+    face: ["Person", "M12 3a4.5 4.5 0 1 1 0 9a4.5 4.5 0 1 1 0-9zM4 21c0-5 3.5-7 8-7s8 2 8 7z"],
+    diamond: ["Diamond", "M12 2l7 10-7 10-7-10z"],
+    heart: ["Heart", "M12 21C5 15.5 3 12 3 8.7A4.7 4.7 0 0 1 12 6.6A4.7 4.7 0 0 1 21 8.7C21 12 19 15.5 12 21z"],
+    star: ["Star", "M12 2l3 6.6 7.1.8-5.3 4.8 1.5 7-6.3-3.6-6.3 3.6 1.5-7L1.9 9.4 9 8.6z"],
+    chest: ["Chest", "M4 5h16l1 5H3zM3 11.5h7V14h4v-2.5h7V20H3z"],
+    skull: ["Skull", "M12 2c5 0 8.5 3.3 8.5 7.8c0 2.8-1.2 4.7-3 5.9V20h-11v-4.3c-1.8-1.2-3-3.1-3-5.9C3.5 5.3 7 2 12 2zM8.5 8.5a2 2 0 1 0 0 4a2 2 0 1 0 0-4zM15.5 8.5a2 2 0 1 0 0 4a2 2 0 1 0 0-4z"],
+    leaf: ["Leaf", "M20 3C9 3 4 8 4 15c0 1.5.3 2.7.8 3.7L3 21l1.5 1 2-2.2C12 21.8 20.5 18.5 20 3z"],
+    crystal: ["Crystal", "M9 2l4 4v15H6V6zM15 9l3 3v9h-3z"],
+  };
+  const stampKey = (s) => `${s.icon}:${s.x}:${s.z}:${s.layer}`;
+  const stampIconOf = (note) => {
+    const icon = (note.stamp || "").split(":")[0];
+    return Object.prototype.hasOwnProperty.call(STAMPS, icon) ? icon : null;
+  };
+
+  // Saved notes, then the in-game stamps nobody added details to. A note on a stamp replaces it,
+  // and stays when the stamp is removed in the game.
+  function allNotes() {
+    const taken = new Set(state.notes.map((n) => n.stamp).filter(Boolean));
+    const stamps = (state.serverState?.stamps || [])
+      .filter((s) => STAMPS[s.icon] && !taken.has(stampKey(s)))
+      .map((s) => ({
+        id: `stamp:${stampKey(s)}`, stamp: stampKey(s), bare: true, tag: "In-game stamp",
+        title: `${STAMPS[s.icon][0]} Stamp`, body: "", x: s.x, z: s.z, layer: s.layer,
+      }));
+    // Stamps have no height, so navigation must not show one.
+    return [...state.notes.map((n) => (n.stamp ? { ...n, y: undefined } : n)), ...stamps];
   }
 
   function modDetected(id) {
@@ -253,6 +290,8 @@
       });
     }
     tileLayers[state.layer].addTo(map);
+    map.createPane("fog").style.cssText += "z-index:250;pointer-events:none";
+    fogLayer = new (L.GridLayer.extend({ createTile: fogTile }))({ pane: "fog", minZoom: 2, maxZoom: 9, bounds });
     markerLayerGroup = L.layerGroup().addTo(map);
     noteLayerGroup = L.layerGroup().addTo(map);
 
@@ -286,6 +325,390 @@
     });
   }
 
+  // --- Spoiler-free map cover -------------------------------------------------
+  // Like the game: a Skyview Tower uncovers its region on the Surface and in the
+  // Sky, a Lightroot uncovers the Depths around it. regions.png stores the tower
+  // number (x16) for every spot on the map.
+  const MAP_W = 12000;
+  const MAP_H = 10000;
+  const LIGHTROOT_RADIUS = 560;
+  const FOG_SCALE = 0.09; // fog canvas px per map unit
+  const FOG_COLORS = {
+    sky: [[150, 176, 200], [226, 236, 244]],
+    surface: [[84, 82, 74], [164, 160, 146]],
+    depths: [[5, 5, 9], [22, 19, 30]],
+  };
+  let fogLayer = null;
+  let regions = null; // { w, h, at: Uint8Array }
+  const fogCache = {}; // layer -> { key, canvas }
+  const cloudCache = {};
+
+  const regionsReady = new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = img.width;
+      c.height = img.height;
+      const ctx = c.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const px = ctx.getImageData(0, 0, c.width, c.height).data;
+      const at = new Uint8Array(c.width * c.height);
+      for (let i = 0; i < at.length; i++) at[i] = Math.round(px[i * 4] / 16);
+      regions = { w: c.width, h: c.height, at };
+      resolve();
+    };
+    img.onerror = resolve;
+    img.src = "/regions.png";
+  });
+
+  function regionAt(x, z) {
+    if (!regions) return 0;
+    const cx = Math.min(regions.w - 1, Math.max(0, Math.floor(((x + 6000) / MAP_W) * regions.w)));
+    const cy = Math.min(regions.h - 1, Math.max(0, Math.floor(((z + 5000) / MAP_H) * regions.h)));
+    return regions.at[cy * regions.w + cx];
+  }
+
+  const openTowers = () =>
+    new Set(state.items.filter((i) => i.cat === "skyview_tower" && isDone(i)).map((i) => Number(i.internal.slice(-2))));
+  const openLightroots = () => state.items.filter((i) => i.cat === "lightroot" && isDone(i));
+
+  // Returns a test for "still covered on the player's map".
+  function coveredTest(layer) {
+    if (!state.spoilerFree) return () => false;
+    if (layer === "depths") {
+      const roots = openLightroots();
+      return (x, z) => !roots.some((r) => Math.hypot(r.x - x, r.z - z) < LIGHTROOT_RADIUS);
+    }
+    const open = openTowers();
+    return (x, z) => !open.has(regionAt(x, z));
+  }
+
+  function cloudTexture(layer, w, h) {
+    if (cloudCache[layer]) return cloudCache[layer];
+    const c = document.createElement("canvas");
+    const sw = (c.width = Math.round(w / 3));
+    const sh = (c.height = Math.round(h / 3));
+    const rnd = (x, y) => {
+      const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+      return s - Math.floor(s);
+    };
+    const smooth = (t) => t * t * (3 - 2 * t);
+    const noise = (x, y) => {
+      const ix = Math.floor(x), iy = Math.floor(y), fx = smooth(x - ix), fy = smooth(y - iy);
+      const top = rnd(ix, iy) * (1 - fx) + rnd(ix + 1, iy) * fx;
+      const bottom = rnd(ix, iy + 1) * (1 - fx) + rnd(ix + 1, iy + 1) * fx;
+      return top * (1 - fy) + bottom * fy;
+    };
+    const ctx = c.getContext("2d");
+    const out = ctx.createImageData(sw, sh);
+    const [dark, light] = FOG_COLORS[layer];
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const u = x / 34, v = y / 24;
+        const warp = noise(u * 0.7 + 9, v * 0.7) * 1.6;
+        let n = noise(u + warp, v + warp) * 0.5 + noise(u * 2.1 + warp, v * 2.1) * 0.27;
+        n += noise(u * 4.3, v * 4.3 + warp) * 0.15 + noise(u * 8.7, v * 8.7) * 0.08;
+        const t = smooth(Math.min(1, Math.max(0, (n - 0.25) * 2)));
+        const i = (y * sw + x) * 4;
+        for (let k = 0; k < 3; k++) out.data[i + k] = dark[k] + (light[k] - dark[k]) * t;
+        out.data[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(out, 0, 0);
+    return (cloudCache[layer] = c);
+  }
+
+  function fogCanvas(layer) {
+    const opened = layer === "depths" ? openLightroots().map((r) => r.id) : [...openTowers()].sort();
+    const key = `${regions ? 1 : 0}|${opened.join()}`;
+    if (fogCache[layer]?.key === key) return fogCache[layer].canvas;
+
+    const w = MAP_W * FOG_SCALE, h = MAP_H * FOG_SCALE, pad = 40;
+    const mask = document.createElement("canvas");
+    let mctx;
+    if (layer === "depths" || !regions) {
+      mask.width = w;
+      mask.height = h;
+      mctx = mask.getContext("2d");
+      mctx.fillRect(0, 0, w, h);
+      mctx.globalCompositeOperation = "destination-out";
+      for (const r of layer === "depths" ? openLightroots() : []) {
+        const x = (r.x + 6000) * FOG_SCALE, y = (r.z + 5000) * FOG_SCALE, rad = LIGHTROOT_RADIUS * 1.15 * FOG_SCALE;
+        const g = mctx.createRadialGradient(x, y, rad * 0.72, x, y, rad);
+        g.addColorStop(0, "#000");
+        g.addColorStop(1, "transparent");
+        mctx.fillStyle = g;
+        mctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+      }
+    } else {
+      const open = openTowers();
+      mask.width = regions.w;
+      mask.height = regions.h;
+      mctx = mask.getContext("2d");
+      const px = mctx.createImageData(regions.w, regions.h);
+      for (let i = 0; i < regions.at.length; i++) px.data[i * 4 + 3] = open.has(regions.at[i]) ? 0 : 255;
+      mctx.putImageData(px, 0, 0);
+    }
+
+    // Soften the edge on a padded copy, so the map border itself does not fade.
+    const soft = document.createElement("canvas");
+    soft.width = w + pad * 2;
+    soft.height = h + pad * 2;
+    const sctx = soft.getContext("2d");
+    sctx.filter = "blur(5px)";
+    sctx.drawImage(mask, 0, 0, soft.width, soft.height);
+    sctx.clearRect(pad, pad, w, h);
+    sctx.drawImage(mask, pad, pad, w, h);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(soft, -pad, -pad);
+    ctx.globalCompositeOperation = "source-in";
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(cloudTexture(layer, w, h), 0, 0, w, h);
+    fogCache[layer] = { key, canvas };
+    return canvas;
+  }
+
+  function fogTile(coords) {
+    const tile = document.createElement("canvas");
+    tile.width = tile.height = 256;
+    const span = (16384 / 2 ** coords.z) * FOG_SCALE;
+    const ctx = tile.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(fogCanvas(state.layer), coords.x * span, coords.y * span, span, span, 0, 0, 256, 256);
+    return tile;
+  }
+
+  let fogShown = "";
+  function updateFog() {
+    if (!map || !fogLayer) return;
+    let key = "off";
+    if (state.spoilerFree) {
+      fogCanvas(state.layer);
+      key = `${state.layer}|${fogCache[state.layer].key}`;
+    }
+    if (key === fogShown) return;
+    fogShown = key;
+    if (key === "off") map.removeLayer(fogLayer);
+    else if (map.hasLayer(fogLayer)) fogLayer.redraw();
+    else fogLayer.addTo(map);
+    renderNotesList();
+  }
+  regionsReady.then(() => {
+    if (map && state.items.length) renderMapMarkers();
+  });
+
+  // Small picture of the map around a note, drawn from the same tiles and cover.
+  const thumbWatcher = "IntersectionObserver" in window
+    ? new IntersectionObserver((seen) => {
+        for (const e of seen) {
+          if (!e.isIntersecting) continue;
+          thumbWatcher.unobserve(e.target);
+          drawNoteThumb(e.target);
+        }
+      }, { rootMargin: "200px" })
+    : null;
+
+  function noteThumb(note) {
+    const c = document.createElement("canvas");
+    c.className = "note-thumb";
+    c.width = 640;
+    c.height = 300;
+    c.note = note;
+    if (thumbWatcher) thumbWatcher.observe(c);
+    else drawNoteThumb(c);
+    return c;
+  }
+
+  async function drawNoteThumb(c) {
+    const n = c.note;
+    const ctx = c.getContext("2d");
+    const z = 6; // 1 px per map unit
+    const left = n.x + 6000 - c.width / 2, top = n.z + 5000 - c.height / 2;
+    ctx.fillStyle = "#0e161d";
+    ctx.fillRect(0, 0, c.width, c.height);
+    const jobs = [];
+    for (let ty = Math.floor(top / 256); ty * 256 < top + c.height; ty++) {
+      for (let tx = Math.floor(left / 256); tx * 256 < left + c.width; tx++) {
+        if (tx < 0 || ty < 0 || tx * 256 >= MAP_W || ty * 256 >= MAP_H) continue;
+        jobs.push(new Promise((done) => {
+          const img = new Image();
+          img.onload = () => { ctx.drawImage(img, tx * 256 - left, ty * 256 - top, 256, 256); done(); };
+          img.onerror = done;
+          img.src = `${TILE_BASE}/${LAYER_PATH[n.layer]}/maptex/${z}/${tx}/${ty}.webp`;
+        }));
+      }
+    }
+    await Promise.all([regionsReady, ...jobs]);
+    if (state.spoilerFree) {
+      const s = FOG_SCALE;
+      ctx.drawImage(fogCanvas(n.layer), left * s, top * s, c.width * s, c.height * s, 0, 0, c.width, c.height);
+    }
+    ctx.translate(c.width / 2, c.height / 2);
+    const stamp = stampIconOf(n);
+    if (stamp) {
+      ctx.shadowColor = "rgba(0,0,0,0.8)";
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = "#0b1116";
+      ctx.beginPath();
+      ctx.arc(0, 0, 30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = ctx.fillStyle = "#f2d58b";
+      ctx.stroke();
+      ctx.scale(1.6, 1.6);
+      ctx.translate(-12, -12);
+      ctx.fill(new Path2D(STAMPS[stamp][1]), "evenodd");
+      return;
+    }
+    ctx.rotate(Math.PI / 4);
+    ctx.shadowColor = "rgba(0,0,0,0.8)";
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = "#f2d58b";
+    ctx.fillRect(-15, -15, 30, 30);
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "#0b1116";
+    ctx.strokeRect(-15, -15, 30, 30);
+  }
+
+  // --- Voice recordings on notes ---------------------------------------------
+  const VOICE_MAX_MS = 120000;
+  const MIC_ICON = '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>';
+  const PLAY_ICON = '<svg viewBox="0 0 24 24"><path class="solid" d="M8 5.5v13l10.5-6.5z"/></svg>';
+  const STOP_ICON = '<svg viewBox="0 0 24 24"><rect class="solid" x="7" y="7" width="10" height="10" rx="1.5"/></svg>';
+  const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+  const voice = { rec: null, stream: null, chunks: [], blob: null, ms: 0, started: 0, timer: null, stopped: null, session: 0 };
+  let playing = null; // { audio, url, button, label }
+
+  function stopVoicePlayback() {
+    if (!playing) return;
+    playing.audio.pause();
+    URL.revokeObjectURL(playing.url);
+    playing.button.innerHTML = playing.label;
+    playing = null;
+  }
+
+  async function toggleVoicePlayback(button, getBlob) {
+    const same = playing && playing.button === button;
+    stopVoicePlayback();
+    if (same) return;
+    const label = button.innerHTML;
+    try {
+      const url = URL.createObjectURL(await getBlob());
+      const audio = new Audio(url);
+      playing = { audio, url, button, label };
+      button.innerHTML = `${STOP_ICON}<span>Stop</span>`;
+      audio.onended = stopVoicePlayback;
+      await audio.play();
+    } catch (err) {
+      stopVoicePlayback();
+      alert("Could not play this recording.");
+    }
+  }
+
+  function voicePlayButton(note) {
+    const b = document.createElement("button");
+    b.className = "btn-secondary voice-btn";
+    b.innerHTML = `${PLAY_ICON}<span>${clock(note.audio_ms || 0)}</span>`;
+    b.title = "Play voice recording";
+    b.addEventListener("click", () => toggleVoicePlayback(b, async () => {
+      const r = await fetch(`/api/notes/${encodeURIComponent(note.id)}/audio`);
+      if (!r.ok) throw new Error("missing");
+      return r.blob();
+    }));
+    return b;
+  }
+
+  function renderVoiceRecorder() {
+    const recording = voice.rec && voice.rec.state === "recording";
+    const b = $("btn-voice-note");
+    b.classList.toggle("recording", !!recording);
+    b.innerHTML = recording
+      ? `${STOP_ICON}<span>Stop ${clock(Date.now() - voice.started)}</span>`
+      : `${MIC_ICON}<span>${voice.blob ? "Record again" : "Record voice"}</span>`;
+    $("btn-voice-preview").classList.toggle("hidden", !voice.blob || !!recording);
+    $("btn-voice-discard").classList.toggle("hidden", !voice.blob || !!recording);
+    if (!playing) $("btn-voice-preview").innerHTML = `${PLAY_ICON}<span>${clock(voice.ms)}</span>`;
+  }
+
+  async function startVoiceRecording() {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      alert("Voice recording works in the Android app, or in a browser on the computer running Link Notes.");
+      return;
+    }
+    stopVoicePlayback();
+    const session = voice.session;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      alert("Link Notes needs microphone access to record. You can allow it in your phone's app settings.");
+      return;
+    }
+    if (session !== voice.session || voice.rec) { // closed, or tapped twice, while asking
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported(t));
+    const rec = new MediaRecorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 32000 });
+    Object.assign(voice, { rec, stream, chunks: [], blob: null, ms: 0, started: Date.now() });
+    rec.ondataavailable = (ev) => { if (ev.data.size) voice.chunks.push(ev.data); };
+    voice.stopped = new Promise((resolve) => {
+      rec.onstop = () => {
+        clearInterval(voice.timer);
+        stream.getTracks().forEach((t) => t.stop());
+        if (voice.rec === rec) {
+          voice.ms = Date.now() - voice.started;
+          voice.blob = voice.chunks.length ? new Blob(voice.chunks, { type: rec.mimeType }) : null;
+          voice.rec = null;
+          renderVoiceRecorder();
+        }
+        resolve();
+      };
+    });
+    rec.start();
+    voice.timer = setInterval(() => {
+      if (Date.now() - voice.started >= VOICE_MAX_MS) stopVoiceRecording();
+      else renderVoiceRecorder();
+    }, 250);
+    renderVoiceRecorder();
+  }
+
+  async function stopVoiceRecording() {
+    if (!voice.rec) return;
+    if (voice.rec.state !== "inactive") voice.rec.stop();
+    await voice.stopped;
+  }
+
+  function discardVoice() {
+    voice.session++;
+    const rec = voice.rec;
+    voice.rec = null;
+    if (rec && rec.state !== "inactive") rec.stop();
+    stopVoicePlayback();
+    Object.assign(voice, { chunks: [], blob: null, ms: 0 });
+    renderVoiceRecorder();
+  }
+
+  function closeNoteModal() {
+    discardVoice();
+    $("note-modal").classList.add("hidden");
+  }
+
+  const blobToBase64 = (blob) => new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1] || "");
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+
+  const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
   // How far (screen px) from a marker's centre a tap may land and still select it.
   const TAP_REACH_TOUCH = 30;
   const TAP_REACH_MOUSE = 12;
@@ -302,6 +725,61 @@
   function markerGrowth() {
     const zoom = map.getZoom();
     return zoom >= 6 ? 4 : zoom >= 5 ? 2 : zoom >= 4 ? 1 : 0;
+  }
+
+  // Category icons replace the dots once zoomed in. 0 = still dots.
+  function markerIconSize() {
+    const zoom = map.getZoom();
+    return zoom >= 6 ? 34 : zoom >= 5 ? 28 : zoom >= 4 ? 22 : 0;
+  }
+
+  // Each icon is drawn once to a small canvas; stamping that for every marker
+  // is far cheaper than drawing the SVG thousands of times per pan.
+  const ICON_SPRITE_PX = 128;
+  const iconSprites = {};
+  function iconSprite(file) {
+    if (!(file in iconSprites)) {
+      iconSprites[file] = null;
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement("canvas");
+        c.width = c.height = ICON_SPRITE_PX;
+        const ctx = c.getContext("2d");
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, ICON_SPRITE_PX, ICON_SPRITE_PX);
+        iconSprites[file] = c;
+        clearTimeout(iconSprites.redraw);
+        iconSprites.redraw = setTimeout(renderMapMarkers, 30);
+      };
+      img.src = `/icons/${file}`;
+    }
+    return iconSprites[file];
+  }
+
+  let IconMarker = null; // made on first use: Leaflet may be missing offline
+  function makeIconMarker(latlng, options) {
+    IconMarker ||= L.CircleMarker.extend({
+      _updatePath() {
+        const r = this._renderer;
+        if (!r._drawing || this._empty()) return;
+        const { sprite, size, dim, ring } = this.options;
+        const { x, y } = this._point;
+        const ctx = r._ctx;
+        ctx.save();
+        ctx.globalAlpha = dim ? 0.38 : 1;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(sprite, x - size / 2, y - size / 2, size, size);
+        if (ring) {
+          ctx.beginPath();
+          ctx.arc(x, y, size / 2 + 1.5, 0, Math.PI * 2);
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = ring;
+          ctx.stroke();
+        }
+        ctx.restore();
+      },
+    });
+    return new IconMarker(latlng, options);
   }
 
   function itemsNear(point, reach) {
@@ -354,13 +832,17 @@
     markerLayerGroup.clearLayers();
     drawnItems = [];
     drawnGrowth = markerGrowth();
+    const iconSize = markerIconSize();
     const q = state.search.trim().toLowerCase();
+    updateFog();
+    const covered = coveredTest(state.layer);
 
     for (const item of state.items) {
       if (item.layer !== state.layer) continue;
       if (!state.activeCats.has(item.cat)) continue;
       const done = isDone(item);
       if (state.hideDone && done) continue;
+      if (!done && covered(item.x, item.z)) continue;
       if (q && !item.name.toLowerCase().includes(q) && !(item.region || "").toLowerCase().includes(q)) {
         continue;
       }
@@ -369,6 +851,22 @@
       const meta = item.color ? { ...catMeta, color: item.color } : catMeta;
       const isSelected = state.selectedItem && state.selectedItem.id === item.id;
       const masked = state.spoilerFree && !done;
+      // Spoiler-free markers stay grey dots so the icon gives nothing away.
+      const sprite = iconSize && !masked && catMeta.icon ? iconSprite(catMeta.icon) : null;
+      if (sprite) {
+        const size = iconSize + (isSelected ? 8 : 0);
+        drawnItems.push(item);
+        markerLayerGroup.addLayer(makeIconMarker([item.z, item.x], {
+          renderer: canvasRenderer,
+          interactive: false,
+          radius: size / 2 + 3,
+          sprite,
+          size,
+          dim: (done || isLater(item)) && !isSelected,
+          ring: isSelected ? "#ffffff" : null,
+        }));
+        continue;
+      }
       const m = L.circleMarker([item.z, item.x], {
         renderer: canvasRenderer,
         interactive: false, // taps are matched to the nearest marker in selectAtPoint
@@ -376,7 +874,7 @@
         color: isSelected ? "#ffffff" : done ? "#3b4c58" : masked ? "#8ea1b0" : meta.color,
         weight: isSelected ? 2.5 : 1.3,
         fillColor: done ? "#26333d" : masked ? "#354654" : meta.color,
-        fillOpacity: done ? 0.32 : masked ? 0.55 : 0.85,
+        fillOpacity: done ? 0.32 : isLater(item) ? 0.2 : masked ? 0.55 : 0.85,
       });
       drawnItems.push(item);
       markerLayerGroup.addLayer(m);
@@ -387,12 +885,14 @@
     if (!map || !noteLayerGroup) return;
     noteLayerGroup.clearLayers();
     const q = state.search.trim().toLowerCase();
-    for (const n of state.notes) {
+    for (const n of allNotes()) {
       if (n.layer !== state.layer) continue;
       if (q && !n.title.toLowerCase().includes(q) && !n.body.toLowerCase().includes(q)) continue;
       const icon = L.divIcon({
         className: "note-pin",
-        html: `<div style="width:14px;height:14px;margin:13px;transform:rotate(45deg);background:#f2d58b;border:2px solid #0b1116;box-shadow:0 0 8px rgba(242,213,139,0.7)"></div>`,
+        html: stampIconOf(n)
+          ? `<div class="stamp-pin"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="${STAMPS[stampIconOf(n)][1]}"/></svg></div>`
+          : `<div style="width:14px;height:14px;margin:13px;transform:rotate(45deg);background:#f2d58b;border:2px solid #0b1116;box-shadow:0 0 8px rgba(242,213,139,0.7)"></div>`,
         iconSize: [40, 40], // the pin itself is 14px; the rest is touch area
         iconAnchor: [20, 20],
       });
@@ -406,11 +906,24 @@
     }
   }
 
+  // Navigation target for the closest entrance of the cave a chest is in, or null.
+  function wayIn(item) {
+    if (!item.way?.in.length || (state.spoilerFree && itemDisplayName(item) !== item.name)) return null;
+    const doors = item.way.in.map(([x, y, z]) => ({ title: `Way in: ${item.way.name}`, x, y, z, layer: item.layer }));
+    const from = state.player.active ? state.player : item;
+    return doors.sort((a, b) => distance2D(from, a) - distance2D(from, b))[0];
+  }
+
   // Story requirement and the rest of the outfit, for mod chests.
   function modChestText(item) {
     if (!item.mod) return "";
     const parts = [];
+    if (isLater(item)) parts.push("This chest isn't there yet.");
     if (item.note) parts.push(`${item.note}.`);
+    if (item.way && !(state.spoilerFree && itemDisplayName(item) !== item.name)) {
+      const under = item.way.in.length && item.way.in[0][1] - item.y > 25 ? `, about ${Math.round(item.way.in[0][1] - item.y)} m below its entrance` : "";
+      parts.push(`Inside ${/Temple$/.test(item.way.name) ? "the " : ""}${item.way.name}${under}.`);
+    }
     const masked = state.spoilerFree && itemDisplayName(item) !== item.name;
     if (item.set && !masked) {
       const rest = state.items.filter((o) => o.mod === item.mod && o.set === item.set && o.id !== item.id);
@@ -422,6 +935,7 @@
   }
 
   function openItemDetail(item) {
+    $("detail-voice").replaceChildren();
     state.selectedItem = item;
     state.selectedNote = null;
     const meta = CAT_META[item.cat] || { label: item.cat };
@@ -435,6 +949,8 @@
     $("detail-body").classList.toggle("hidden", !extra);
     $("btn-detail-toggle").classList.remove("hidden");
     $("btn-detail-delete").classList.add("hidden");
+    $("btn-detail-note").classList.add("hidden");
+    $("btn-detail-way").classList.toggle("hidden", !wayIn(item));
     $("btn-detail-toggle").textContent = isDone(item) ? "Mark Incomplete" : "Mark Complete";
     $("detail-sheet").classList.remove("hidden");
     renderMapMarkers();
@@ -443,7 +959,7 @@
   function openNoteDetail(note) {
     state.selectedNote = note;
     state.selectedItem = null;
-    $("detail-cat").textContent = `Map Note • ${note.tag}`;
+    $("detail-cat").textContent = note.bare ? note.tag : `Map Note • ${note.tag || "Reminder"}`;
     $("detail-name").textContent = note.title;
     $("detail-coords").textContent = `${note.layer.toUpperCase()} • X: ${note.x.toFixed(0)}, Z: ${note.z.toFixed(0)}`;
     if (note.body) {
@@ -452,12 +968,16 @@
     } else {
       $("detail-body").classList.add("hidden");
     }
+    $("detail-voice").replaceChildren(...(note.audio ? [voicePlayButton(note)] : []));
     $("btn-detail-toggle").classList.add("hidden");
-    $("btn-detail-delete").classList.remove("hidden");
+    $("btn-detail-delete").classList.toggle("hidden", Boolean(note.bare)); // stamps are removed in the game
+    $("btn-detail-note").classList.toggle("hidden", !note.bare);
+    $("btn-detail-way").classList.add("hidden");
     $("detail-sheet").classList.remove("hidden");
   }
 
   function closeDetail() {
+    stopVoicePlayback();
     state.selectedItem = null;
     state.selectedNote = null;
     $("detail-sheet").classList.add("hidden");
@@ -468,8 +988,14 @@
     $("note-modal-coords").textContent = `${coords.layer.toUpperCase()} • X: ${coords.x.toFixed(0)}, Z: ${coords.z.toFixed(0)}`;
     $("note-title").value = "";
     $("note-body").value = "";
+    discardVoice();
     $("note-modal").classList.remove("hidden");
     $("note-title").focus();
+  }
+
+  function addStampDetails(note) {
+    state.pendingNoteCoords = { x: note.x, z: note.z, layer: note.layer, stamp: note.stamp };
+    openNoteModal(state.pendingNoteCoords);
   }
 
   function startNavigation(target) {
@@ -611,10 +1137,11 @@
   function findNearestUncollected() {
     let best = null;
     let bestDist = Infinity;
+    const covered = coveredTest(state.layer);
     for (const item of state.items) {
       if (item.layer !== state.layer) continue;
       if (!state.activeCats.has(item.cat)) continue;
-      if (isDone(item)) continue;
+      if (isDone(item) || isLater(item) || covered(item.x, item.z)) continue;
       const d = distance2D(state.player, item);
       if (d < bestDist) {
         bestDist = d;
@@ -622,7 +1149,9 @@
       }
     }
     if (!best) {
-      alert("No uncollected items match your current filters on this layer!");
+      alert(state.spoilerFree
+        ? "Nothing left in the parts of this layer you have uncovered. Activate more Skyview Towers or Lightroots, or turn off Spoiler-Free."
+        : "No uncollected items match your current filters on this layer!");
       return;
     }
     openItemDetail(best);
@@ -646,7 +1175,6 @@
       const chip = document.createElement("button");
       chip.className = "filter-chip" + (state.activeCats.has(cat) ? " on" : "");
       chip.innerHTML = `
-        <span class="filter-dot" style="background:${meta.color}"></span>
         <img src="/icons/${meta.icon}" alt="" />
         <span>${meta.label}</span>
         <span class="filter-count">${counts[cat] || 0}</span>
@@ -878,28 +1406,37 @@
   function renderNotesList() {
     const list = $("notes-list");
     list.innerHTML = "";
-    if (!state.notes.length) {
-      list.innerHTML = '<div class="muted">No custom map notes yet.</div>';
+    const notes = allNotes();
+    if (!notes.length) {
+      list.innerHTML = '<div class="muted">No notes yet. Add one with + Note Pin on the map, or put a stamp on the map in the game and save.</div>';
       return;
     }
-    for (const n of state.notes) {
+    for (const n of notes) {
       const row = document.createElement("div");
-      row.className = "check-row";
+      row.className = "check-row note-row";
       row.innerHTML = `
         <div class="check-info">
-          <div class="check-name">${n.title} <span class="badge">${n.tag}</span></div>
-          <div class="check-meta">${n.layer.toUpperCase()} • X:${n.x.toFixed(0)} Z:${n.z.toFixed(0)} ${n.body ? "• " + n.body : ""}</div>
+          <div class="check-name">${escapeHtml(n.title)} <span class="badge">${escapeHtml(n.tag || "Reminder")}</span></div>
+          <div class="check-meta">${n.layer.toUpperCase()} • X:${n.x.toFixed(0)} Z:${n.z.toFixed(0)} ${n.body ? "• " + escapeHtml(n.body) : ""}</div>
         </div>
         <button class="btn-secondary" style="padding:6px 10px;font-size:12px">Map</button>
-        <button class="btn-danger" style="padding:6px 10px;font-size:12px">✕</button>
+        ${n.bare
+          ? '<button class="btn-secondary add-details" style="padding:6px 10px;font-size:12px">Add Details</button>'
+          : '<button class="btn-danger" style="padding:6px 10px;font-size:12px">✕</button>'}
       `;
-      row.querySelector(".btn-secondary").addEventListener("click", () => {
+      const showOnMap = () => {
         switchTab("nav");
         setLayer(n.layer);
         if (map) map.setView([n.z, n.x], 6);
         openNoteDetail(n);
-      });
-      row.querySelector(".btn-danger").addEventListener("click", () => deleteNote(n.id));
+      };
+      row.querySelector(".btn-secondary").addEventListener("click", showOnMap);
+      const thumb = noteThumb(n);
+      thumb.addEventListener("click", showOnMap);
+      row.prepend(thumb);
+      if (n.audio) row.querySelector(".btn-secondary").before(voicePlayButton(n));
+      row.querySelector(".btn-danger")?.addEventListener("click", () => deleteNote(n.id));
+      row.querySelector(".add-details")?.addEventListener("click", () => addStampDetails(n));
       list.appendChild(row);
     }
   }
@@ -1209,6 +1746,7 @@
     state.lastSaveTs = s.last_sync?.timestamp || null;
     state.doneSet = new Set(s.done_ids || []);
     state.discSet = new Set(s.discovered_ids || []);
+    state.laterSet = new Set(s.later_ids || []);
     rebuildItems();
     $("save-status-line").textContent = s.loaded && s.last_sync?.filename
       ? `Synced: ${s.last_sync.filename}`
@@ -1232,6 +1770,12 @@
     renderMapMarkers();
     renderPlayerAndNav();
     renderChecklist();
+    const stamps = JSON.stringify(s.stamps || []);
+    if (stamps !== state.stampsShown) {
+      state.stampsShown = stamps;
+      renderNoteMarkers();
+      renderNotesList();
+    }
   }
 
   function focusRemainingCategoriesOnMap(cats) {
@@ -1307,7 +1851,7 @@
     }
     const noteModal = $("note-modal");
     if (noteModal && !noteModal.classList.contains("hidden")) {
-      noteModal.classList.add("hidden");
+      closeNoteModal();
       return true;
     }
     const filterDrawer = $("filter-drawer");
@@ -1472,7 +2016,10 @@
         $("subtab-checklist").classList.toggle("hidden", b.dataset.subtab !== "checklist");
       });
     });
-    document.querySelectorAll(".layer-btn").forEach((b) => b.addEventListener("click", () => setLayer(b.dataset.layer)));
+    document.querySelectorAll(".layer-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.layer === state.layer);
+      b.addEventListener("click", () => setLayer(b.dataset.layer));
+    });
 
     $("btn-hide-done").classList.toggle("active", state.hideDone);
     $("btn-hide-done").addEventListener("click", () => {
@@ -1512,6 +2059,10 @@
       const target = state.selectedItem || state.selectedNote;
       if (target) startNavigation(target);
     });
+    $("btn-detail-way").addEventListener("click", () => {
+      const target = state.selectedItem && wayIn(state.selectedItem);
+      if (target) startNavigation(target);
+    });
     $("btn-detail-toggle").addEventListener("click", () => {
       if (!state.selectedItem) return;
       state.overrides[state.selectedItem.id] = !isDone(state.selectedItem);
@@ -1519,6 +2070,9 @@
       openItemDetail(state.selectedItem);
       renderPlayData();
       renderChecklist();
+    });
+    $("btn-detail-note").addEventListener("click", () => {
+      if (state.selectedNote?.bare) addStampDetails(state.selectedNote);
     });
     $("btn-detail-delete").addEventListener("click", () => {
       if (state.selectedNote) deleteNote(state.selectedNote.id);
@@ -1529,19 +2083,33 @@
       $("btn-drop-note").classList.toggle("active", state.dropNoteMode);
       $("btn-drop-note").textContent = state.dropNoteMode ? "Tap Map for Note" : "+ Note Pin";
     });
-    $("btn-close-note-modal").addEventListener("click", () => $("note-modal").classList.add("hidden"));
-    $("btn-cancel-note").addEventListener("click", () => $("note-modal").classList.add("hidden"));
+    $("btn-close-note-modal").addEventListener("click", closeNoteModal);
+    $("btn-cancel-note").addEventListener("click", closeNoteModal);
+    $("btn-voice-note").addEventListener("click", () => (voice.rec ? stopVoiceRecording() : startVoiceRecording()));
+    $("btn-voice-preview").addEventListener("click", (ev) => toggleVoicePlayback(ev.currentTarget, async () => voice.blob));
+    $("btn-voice-discard").addEventListener("click", discardVoice);
     $("btn-save-note").addEventListener("click", async () => {
       if (!state.pendingNoteCoords) return;
-      const title = $("note-title").value.trim() || "Map Note";
+      await stopVoiceRecording();
+      const recording = voice.blob
+        ? { audio: await blobToBase64(voice.blob), audio_type: voice.blob.type, audio_ms: voice.ms }
+        : {};
+      const stamp = stampIconOf(state.pendingNoteCoords);
+      const title = $("note-title").value.trim()
+        || (stamp ? `${STAMPS[stamp][0]} Stamp` : voice.blob ? "Voice Note" : "Map Note");
       const body = $("note-body").value.trim();
       const tag = $("note-tag").value;
-      await fetch("/api/notes", {
+      const saved = await fetch("/api/notes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, body, tag, ...state.pendingNoteCoords }),
-      });
-      $("note-modal").classList.add("hidden");
+        body: JSON.stringify({ title, body, tag, ...recording, ...state.pendingNoteCoords }),
+      }).catch(() => null);
+      if (!saved?.ok) {
+        alert("The note could not be saved. Please try again.");
+        return;
+      }
+      closeNoteModal();
+      if (state.selectedNote?.bare) closeDetail();
       await loadSharingData();
     });
 

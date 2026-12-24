@@ -1,0 +1,114 @@
+// Runs the bridge's live_flags.h on a made-up copy of the game's memory, then feeds the result to
+// the overlay's own logic. argv: chests.bin state.bin
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include "chests.hpp"
+
+using u8 = uint8_t; using u16 = uint16_t; using u32 = uint32_t; using u64 = uint64_t;
+static std::map<u64, u64> g_mapped; // start -> size
+static int is_readable(u64 addr, u64 size) {
+    auto at = g_mapped.upper_bound(addr);
+    if (at == g_mapped.begin()) return 0;
+    --at;
+    return addr + size <= at->first + at->second;
+}
+#include "live_flags.h"
+#include "mod_flags.h"
+
+static std::vector<uint8_t> slurp(const char *p) {
+    std::ifstream f(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), {}};
+}
+template <typename T> static void put(std::vector<u8> &m, size_t at, T v) { std::memcpy(m.data() + at, &v, sizeof(v)); }
+static u64 map(const void *p, size_t n) { return g_mapped[u64(p)] = n, u64(p); }
+
+int main(int, char **argv) {
+    chests::Table t;
+    chests::State s;
+    const auto tb = slurp(argv[1]), sb = slurp(argv[2]);
+    assert(t.load(tb.data(), tb.size()) && s.load(sb.data(), sb.size()));
+    assert(t.id == LN_TABLE_ID && t.all.size() == std::size(k_chest_guids) && t.needs.size() == std::size(k_need_flags));
+
+    std::vector<u8> game(LN_GAME_FLAGS_PTR + 8), mgr(LN_KEYED_LIST + 8);
+    u64 var = u64(mgr.data());
+    // Every chest between other keyed flags, sorted as in the game.
+    std::map<u64, u8> keyed;
+    for (u64 g : k_chest_guids) keyed[g] = 0;
+    for (u64 i = 1; i < 4000; i++) keyed.emplace(i * 0x9e3779b97f4a7c15ull, 1);
+    std::vector<LnKeyedFlag> list;
+    for (auto [k, v] : keyed) list.push_back({k, 0, v, {}});
+    const auto entry = [&](u64 guid) -> LnKeyedFlag & {
+        return *std::find_if(list.begin(), list.end(), [&](const LnKeyedFlag &f) { return f.key == guid; });
+    };
+    constexpr u32 slots = 7; // small, so that names collide
+    std::vector<u32> index(slots * 2);
+    std::vector<u8> enums(0x38 * 8);
+    for (u32 i = 0; i < std::size(k_need_flags); i++) {
+        u32 at = k_need_flags[i] % slots;
+        while (index[at * 2]) at = (at + 1) % slots;
+        index[at * 2] = k_need_flags[i];
+        index[at * 2 + 1] = i + 1;
+        put(enums, 0x38 * (i + 1) + 0x1c, u32(398436934)); // "Ready"
+    }
+    put(game, LN_GAME_BUILD_AT, u64(LN_GAME_BUILD));
+    put(game, LN_GAME_FLAGS_PTR, map(&var, 8));
+    put(mgr, LN_ENUM_COUNT, u32(8));
+    put(mgr, LN_ENUM_LIST, map(enums.data(), enums.size()));
+    put(mgr, LN_ENUM_INDEX, map(index.data(), index.size() * 4));
+    put(mgr, LN_ENUM_SLOTS, slots);
+    put(mgr, LN_KEYED_COUNT, u32(list.size()));
+    put(mgr, LN_KEYED_LIST, map(list.data(), list.size() * sizeof(list[0])));
+    const u64 base = map(game.data(), game.size());
+    map(mgr.data(), mgr.size());
+
+    const auto read = [&] {
+        LnLivePacket p{};
+        u32 found = 0;
+        const u64 m = ln_flag_manager(base);
+        assert(m == u64(mgr.data()) && ln_read_opened(m, k_chest_guids, std::size(k_chest_guids), p.opened, &found));
+        assert(found == std::size(k_chest_guids));
+        for (u32 i = 0; i < std::size(k_need_flags); i++) p.progress[i] = ln_read_progress(m, k_need_flags[i]);
+        assert(!ln_read_progress(m, 12345));
+        p.magic = LN_LIVE_MAGIC;
+        p.table_id = LN_TABLE_ID;
+        return p;
+    };
+    std::vector<uint16_t> fresh;
+    const auto has = [&](const std::vector<uint16_t> &v, uint16_t i) { return std::find(v.begin(), v.end(), i) != v.end(); };
+
+    // A quest reward: nowhere before the quest is done, listed after, gone at once when opened.
+    uint16_t cloth = 0;
+    while (t.all[cloth].guid != 18439287504087054288ull) cloth++;
+    assert(s.apply(t, read(), fresh));
+    assert(!has(chests::unopened(t, s), cloth) && has(chests::unopened(t, s, true), cloth));
+    for (u32 i = 0; i < std::size(k_need_flags); i++) put(enums, 0x38 * (i + 1) + 0x1c, u32(1275749364)); // "Complete"
+    fresh.clear();
+    assert(s.apply(t, read(), fresh) && fresh.empty());
+    assert(has(chests::unopened(t, s), cloth) && chests::unopened(t, s, true).empty());
+    const size_t before = chests::unopened(t, s).size();
+    entry(t.all[cloth].guid).value = 1;
+    assert(s.apply(t, read(), fresh) && fresh == std::vector<uint16_t>{cloth});
+    assert(!has(chests::unopened(t, s), cloth) && chests::unopened(t, s).size() == before - 1);
+    // An older save was loaded.
+    entry(t.all[cloth].guid).value = 0;
+    fresh.clear();
+    assert(s.apply(t, read(), fresh) && fresh.empty() && chests::unopened(t, s).size() == before);
+
+    // Reports for another chest list, other game builds and unreadable memory change nothing.
+    LnLivePacket other = read();
+    other.table_id++;
+    assert(!s.apply(t, other, fresh));
+    u32 found;
+    LnLivePacket p{};
+    g_mapped.erase(u64(list.data()));
+    assert(!ln_read_opened(u64(mgr.data()), k_chest_guids, std::size(k_chest_guids), p.opened, &found));
+    var = 0;
+    assert(!ln_flag_manager(base));
+    var = u64(mgr.data());
+    put(game, LN_GAME_BUILD_AT, u64(1));
+    assert(!ln_flag_manager(base));
+    puts("ok live flags: quest chests, opened chests, other builds");
+}

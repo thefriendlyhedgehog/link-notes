@@ -290,6 +290,8 @@ static int is_writable(u64 addr, u64 size) {
     return (info.perm & 2u) != 0 && addr >= info.addr && addr + size <= info.addr + info.size;
 }
 
+#include "live_flags.h"
+
 /* ---- Dynamic ELF inspection --------------------------------------------- */
 
 static int read_dynamic(const Module *m, DynInfo *out) {
@@ -1083,6 +1085,9 @@ static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
                 break;
             }
             if (u[i] == 0xC884818Du) pos_off = u[i + 1u]; /* PlayerStatus.SavePos */
+            for (u32 f = 0; f < ARRAY_LEN(k_need_flags); f++) {
+                if (u[i] == k_need_flags[f]) g_state.progress[f] = (LnProgress){u[i], u[i + 1u]};
+            }
             for (u32 f = 0; f < ARRAY_LEN(k_mod_flags); f++) {
                 if (u[i] == k_mod_flags[f] && g_state.flag_count < LN_MAX_FLAGS) {
                     g_state.flags[g_state.flag_count++] = u[i];
@@ -1351,7 +1356,51 @@ static void hook_env_get_creds(const void *self, u8 *out_creds) {
     log_once(2u, "porter: getCredentials\n");
 }
 
-/* Same update for the overlay on this console. Runs after send_udp_packet, which opens the socket. */
+/* Same update for the overlay on this console. Skipped until send_udp_packet has opened the socket. */
+static void send_to_overlay(const void *pkt, u32 size) {
+    SockAddrIn addr;
+    kh_memset(&addr, 0, sizeof(addr));
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = 2; /* AF_INET */
+    addr.sin_port = (u16)((LN_POS_PORT >> 8) | ((LN_POS_PORT & 0xffu) << 8));
+    addr.sin_addr = __builtin_bswap32(0x7f000001u); /* 127.0.0.1 */
+    spin_lock(&g_udp_lock);
+    if (g_sock_fd >= 0 && g_nn_sendto) g_nn_sendto(g_sock_fd, pkt, size, 0x80 /* MSG_DONTWAIT */, &addr, sizeof(addr));
+    spin_unlock(&g_udp_lock);
+}
+
+/* Opened chests and quest progress straight from the running game, once a second. */
+static void send_live_flags(u64 now) {
+    static u64 last;
+    static volatile u32 busy;
+    if (last && (now - last) < (g_tick_freq ? g_tick_freq : 19200000ULL)) return;
+    if (__atomic_exchange_n(&busy, 1u, __ATOMIC_ACQ_REL)) return;
+    last = now;
+    static LnLivePacket pkt;
+    u32 found = 0;
+    const u64 mgr = ln_flag_manager(g_modules[g_main_idx].base);
+    if (mgr && ln_read_opened(mgr, k_chest_guids, ARRAY_LEN(k_chest_guids), pkt.opened, &found)) {
+        pkt.magic = LN_LIVE_MAGIC;
+        pkt.table_id = LN_TABLE_ID;
+        for (u32 i = 0; i < ARRAY_LEN(k_need_flags); i++) pkt.progress[i] = ln_read_progress(mgr, k_need_flags[i]);
+        send_to_overlay(&pkt, sizeof(pkt));
+    }
+    u32 opened = 0; /* counted by hand: __builtin_popcount would call libgcc, which is not linked */
+    for (u32 i = 0; i < ARRAY_LEN(k_chest_guids); i++) opened += (pkt.opened[i / 32u] >> (i % 32u)) & 1u;
+    static u32 logged = ~0u;
+    const u32 seen = mgr ? (found << 16 | opened) : 0;
+    if (seen != logged) {
+        logged = seen;
+        log_x("porter: live flags known game=", mgr != 0);
+        log_x(" chests=", found);
+        log_x(" opened=", opened);
+        for (u32 i = 0; i < ARRAY_LEN(k_need_flags); i++) log_x(" quest=", pkt.progress[i]);
+        log_s("\n");
+        flush_log();
+    }
+    __atomic_store_n(&busy, 0u, __ATOMIC_RELEASE);
+}
+
 static void send_pos_overlay(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const char *layer) {
     static u32 seq;
     const LnPosPacket pkt = {
@@ -1361,19 +1410,18 @@ static void send_pos_overlay(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, con
         .front = {fx, fy, fz},
         .layer = layer[1] == 'k' ? LnLayer_Sky : (layer[0] == 'd' ? LnLayer_Depths : LnLayer_Surface),
     };
-    SockAddrIn addr;
-    kh_memset(&addr, 0, sizeof(addr));
-    addr.sin_len = sizeof(addr);
-    addr.sin_family = 2; /* AF_INET */
-    addr.sin_port = (u16)((LN_POS_PORT >> 8) | ((LN_POS_PORT & 0xffu) << 8));
-    addr.sin_addr = __builtin_bswap32(0x7f000001u); /* 127.0.0.1 */
-    spin_lock(&g_udp_lock);
-    if (g_sock_fd >= 0 && g_nn_sendto) g_nn_sendto(g_sock_fd, &pkt, sizeof(pkt), 0x80 /* MSG_DONTWAIT */, &addr, sizeof(addr));
-    spin_unlock(&g_udp_lock);
+    send_to_overlay(&pkt, sizeof(pkt));
 }
 
 static void send_pos_udp(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const char *layer) {
     const u64 now = read_cntvct();
+    /* The on-screen arrow gets up to 20 updates a second; the phone needs only 5. */
+    static u64 last_overlay_tick;
+    if (!last_overlay_tick || (now - last_overlay_tick) >= (g_tick_freq ? g_tick_freq / 20u : 960000ULL)) {
+        last_overlay_tick = now;
+        send_pos_overlay(px, py, pz, fx, fy, fz, layer);
+        send_live_flags(now);
+    }
     const u64 min_step = g_tick_freq ? (g_tick_freq / 5u) : 3840000ULL; /* ~200 ms */
     if (g_last_send_tick && (now - g_last_send_tick) < min_step) return;
     g_last_send_tick = now;
@@ -1400,7 +1448,6 @@ static void send_pos_udp(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const c
     json[pos] = 0;
 
     send_udp_packet(json, pos);
-    send_pos_overlay(px, py, pz, fx, fy, fz, layer);
     static volatile u32 logged_pos;
     if (!__atomic_exchange_n(&logged_pos, 1u, __ATOMIC_ACQ_REL)) {
         log_s("porter: first pos UDP packet sent\n");

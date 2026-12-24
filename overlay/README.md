@@ -4,7 +4,12 @@ Lists the 15 nearest unopened chests in TOTK with name, distance and compass dir
 
 - **Start GPS** closes the menu and leaves a small panel in a screen corner while you play: an arrow, the chest's name, distance and height. The Ultrahand combo returns to the list.
 - **A on a chest** shows its details; *Guide me here* points the GPS at that chest instead of the nearest one.
-- **Settings**: only the layer you are on or all layers (Sky, Surface, Depths), arrow turns with Link or north is up, and the screen corner. Saved in `SD:/config/nearest-chests/config.ini`.
+- An opened chest leaves the list about a second later; no save needed.
+- For a chest in a cave or well, the GPS first leads to the **way in**, then to the chest once Link is inside.
+- The GPS shows the distance on the map and, next to it, how far up or down to go.
+- The GPS closes by itself when the game is closed. It stays while the HOME menu is open.
+- Chests that only appear after a quest are kept apart under **Not there yet** until your story gets there, and the GPS skips them.
+- **Settings**: only the layer you are on or all layers (Sky, Surface, Depths), arrow turns with Link or north is up, the screen corner, and the arrow's style (Link, Zonai, Sheikah) and color. Saved in `SD:/config/nearest-chests/config.ini`.
 
 **Shown:** the mod chests in `server/data/mods.json`, for mods found in your save, plus the base-game chests that hold Old Maps and Sage's Wills. The dataset has no list of the other base-game chests.
 
@@ -12,10 +17,10 @@ Lists the 15 nearest unopened chests in TOTK with name, distance and compass dir
 
 | Data | Route |
 | --- | --- |
-| Link's position | The bridge sends a small UDP packet to `127.0.0.1:8768` about 5 times a second. |
+| Link's position | The bridge sends a small UDP packet to `127.0.0.1:8768` up to 20 times a second. |
 | Opened chests, mod flags, saved position | After a game save, the bridge writes `SD:/kaihen/config/link-notes-state.bin` (a few KB, with a checksum). |
 
-Without position packets, the list uses the place where you last saved. A chest leaves the list after the next game save. Both formats are in `bridge/overlay_link.h`.
+Without position packets, the list uses the place where you last saved. About once a second the bridge also reads the running game's own flags (`bridge/live_flags.h`): which of the listed chests are open and how far the quests they wait for are. It only reads, and only on the game build it knows (Tears of the Kingdom - Nintendo Switch 2 Edition, build `6fc84352f8ff2990`). On any other build the list updates when the game saves. Both formats are in `bridge/overlay_link.h`.
 
 ## Build
 
@@ -37,7 +42,7 @@ python3 overlay/tests/test_overlay.py /path/to/jksv-backups
 
 ## Install
 
-1. Back up `SD:/kaihen/contents/0400f2c0115b6000/exefs/subsdk2`, then replace it with `bridge/dist/subsdk2-release`, renamed to `subsdk2`.
+1. Back up `SD:/kaihen/contents/0400f2c0115b6000/exefs/subsdk2`, then replace it with `bridge/dist/subsdk2`.
 2. Copy `nearest-chests.ovl` to `SD:/switch/.overlays/`. Nothing goes in `/kaihen/plugins`.
 3. Start TOTK, load your save and save once.
 4. Open Ultrahand and start **Nearest Chests**. The first time, run Ultrahand Reload so that it is listed.

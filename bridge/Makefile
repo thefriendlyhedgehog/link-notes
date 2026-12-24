@@ -3,6 +3,7 @@ PYTHON     ?= python3
 
 S1_COMMON := common
 ELF2NSO   := tools/elf2nso.py
+CHECK     := tools/check_imports.py
 
 A64_ASFLAGS := -mcpu=cortex-a57 -fPIC -ffreestanding -fno-stack-protector -mgeneral-regs-only -ffixed-x18
 A64_CFLAGS  := $(A64_ASFLAGS) -mno-outline-atomics -std=gnu11 -O2 -fno-builtin \
@@ -16,7 +17,7 @@ COMMON_S := $(S1_COMMON)/arch/aarch64_svc.S
 
 .PHONY: all clean
 
-all: dist/subsdk2 dist/subsdk2-release
+all: dist/subsdk2 dist/subsdk2-debug
 
 build/mod_flags.h: ../server/data/mods.json ../overlay/tools/build_chests.py
 	$(PYTHON) ../overlay/tools/build_chests.py --flags-h $@
@@ -30,7 +31,7 @@ build/$(1)/aarch64_svc.o: $(COMMON_S)
 	@mkdir -p $$(dir $$@)
 	$(AARCH64_CC) $(A64_ASFLAGS) $(2) -c $$< -o $$@
 
-build/$(1)/bridge.o: bridge.c overlay_link.h build/mod_flags.h
+build/$(1)/bridge.o: bridge.c overlay_link.h live_flags.h build/mod_flags.h
 	@mkdir -p $$(dir $$@)
 	$(AARCH64_CC) $(A64_CFLAGS) $(2) -Ibuild -c $$< -o $$@
 
@@ -51,13 +52,14 @@ build/$(1)/bridge.elf: build/$(1)/start.o build/$(1)/aarch64_svc.o build/$(1)/br
 	@mkdir -p $$(dir $$@)
 	$(AARCH64_CC) $(A64_LDFLAGS) $$(filter %.o,$$^) -o $$@
 
-dist/$(1): build/$(1)/bridge.elf $(ELF2NSO)
+dist/$(1): build/$(1)/bridge.elf $(ELF2NSO) $(CHECK)
 	@mkdir -p $$(dir $$@)
+	$(PYTHON) $(CHECK) $(AARCH64_CC:gcc=nm) $$<
 	$(PYTHON) $(ELF2NSO) $$< $$@
 endef
 
-$(eval $(call BUILD_VARIANT,subsdk2,-DS2_DEBUG_LOG=1))
-$(eval $(call BUILD_VARIANT,subsdk2-release,-DS2_DEBUG_LOG=0))
+$(eval $(call BUILD_VARIANT,subsdk2,-DS2_DEBUG_LOG=0))
+$(eval $(call BUILD_VARIANT,subsdk2-debug,-DS2_DEBUG_LOG=1))
 
 clean:
 	rm -rf build dist

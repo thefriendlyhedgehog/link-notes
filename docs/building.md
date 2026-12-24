@@ -9,8 +9,8 @@ make
 ```
 
 Outputs:
-- `bridge/dist/subsdk2` — debug build (writes logs to `SD:/kaihen/link-notes-bridge.log`)
-- `bridge/dist/subsdk2-release` — silent release build
+- `bridge/dist/subsdk2` — the normal, silent build
+- `bridge/dist/subsdk2-debug` — writes logs to `SD:/kaihen/link-notes-bridge.log`; rename it to `subsdk2` on the SD card
 
 ## Standalone Android App (`android/`)
 Requires Android SDK (`build-tools;34.0.0`, `platforms;android-34`) and JDK 17+:

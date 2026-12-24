@@ -2,18 +2,20 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
+#include "arrow.hpp"
 #include "chests.hpp"
 using namespace chests;
 
-static Chest at(uint64_t id, float x, float z, uint8_t layer = LnLayer_Surface) { return {id, x, 0, z, 0, 0, 0, layer, 0, 0}; }
+static Chest at(uint64_t id, float x, float z, uint8_t layer = LnLayer_Surface) { return {id, x, 0, z, 0, 0, 0, layer, 0, 0, 0, {}, 0, 0}; }
 static bool near(float a, float b) { return std::fabs(std::remainder(a - b, 6.2831853f)) < 0.001f; }
 
 // Where the tip of an arrow is: the drawn pixel furthest from the centre.
-static void tip(float angle, float &x, float &y) {
+static void tip(arrow::Style style, float angle, float &x, float &y) {
     float best = 0;
-    arrow(0, 0, 100, angle, [&](int px, int py, int w) {
+    arrow::draw(arrow::shape(style), 0, 0, 100, angle, [&](int px, int py, int w, float cover) {
+        assert(w > 0 && cover > 0 && cover <= 1);
         for (int i = 0; i < w; i++)
-            if (std::hypot(px + i, py) > best) best = std::hypot(px + i, py), x = px + i, y = py;
+            if (cover > 0.3f && std::hypot(px + i, py) > best) best = std::hypot(px + i, py), x = px + i, y = py;
     });
     assert(best > 90 && best < 103);
 }
@@ -25,11 +27,20 @@ int main() {
     // Chest to the east. Facing east it is ahead, facing north it is to the right, facing south to the left.
     const Chest east = at(1, 100, 0);
     float x, y;
-    tip(bearing({}, east) - heading({1, 0, 0}), x, y);
+    for (int s = 0; s < arrow::StyleCount; s++) {
+        // Every style stays in its circle, is the same left and right of its tip, and points the right way.
+        float up = -200, side = 0;
+        arrow::draw(arrow::shape(arrow::Style(s)), 0, 0, 100, 0, [&](int px, int py, int w, float cover) {
+            assert(std::hypot(px, py) < 103 && std::hypot(px + w - 1, py) < 103 && cover > 0 && cover <= 1);
+            if (py < -80 && std::abs(px) < 30) up = std::max(up, float(-py)), side += w * cover * (px + w / 2.f);
+        });
+        assert(up > 90 && std::fabs(side) < 60);
+    }
+    tip(arrow::Link, bearing({}, east) - heading({1, 0, 0}), x, y);
     assert(y < -90 && std::fabs(x) < 5);
-    tip(bearing({}, east) - heading({0, 0, -1}), x, y);
+    tip(arrow::Link, bearing({}, east) - heading({0, 0, -1}), x, y);
     assert(x > 90 && std::fabs(y) < 5);
-    tip(bearing({}, east) - heading({0, 0, 1}), x, y);
+    tip(arrow::Link, bearing({}, east) - heading({0, 0, 1}), x, y);
     assert(x < -90 && std::fabs(y) < 5);
 
     Table t;
@@ -47,5 +58,52 @@ int main() {
     assert(g.pick(t, open, {100, 0, 0}, LnLayer_Surface) == 0); // opened: on to the nearest
     open.clear();
     assert(g.pick(t, open, {}, -1) == -1);
+    // The soft edges add up to the arrow's true area at any angle and position.
+    for (int i = 0; i < 200; i++) {
+        float area = 0;
+        arrow::draw(arrow::shape(arrow::Link), 42.f + i * 0.013f, 44.f - i * 0.017f, 27.f, i * 0.0731f, [&](int, int, int w, float cover) { area += w * cover; });
+        assert(std::fabs(area - 27.f * 27.f * 0.68f * 1.45f) < 4.f);
+    }
     puts("ok gps heading, arrow and target");
+
+    // Chest 120 m under a village, reached through a cave mouth 200 m away (Water Sage Qia's Mask).
+    Chest deep = at(9, 3336.9f, -545.7f);
+    deep.y = 125;
+    deep.door[0] = {3241, 181.5f, -373.5f};
+    deep.firstBox = 1, deep.boxCount = 2; // box 0 belongs to another cave
+    Table caves;
+    caves.all = {at(1, 100, 0), deep};
+    caves.boxes = {{{0, 0, 0}, {400, 400, 400}},
+                   {{4 * 3230, 4 * 170, -4 * 520}, {4 * 3340, 4 * 200, -4 * 375}},
+                   {{4 * 3300, 4 * 115, -4 * 570}, {4 * 3360, 4 * 185, -4 * 500}}};
+    WayIn way;
+    assert(way.step(caves, 1, {3337, 243, -545}) == 0);  // right above it: to the entrance
+    assert(way.step(caves, 1, {3225, 200, -360}) == 0);
+    assert(way.step(caves, 1, {3242, 183, -375}) == -1); // through the entrance: to the chest
+    assert(way.step(caves, 1, {3320, 175, -520}) == -1);
+    assert(way.step(caves, 1, {3320, 204, -450}) == -1); // a little out of the shape: still in
+    assert(way.step(caves, 1, {3337, 243, -545}) == 0);  // back up in the village
+    assert(way.step(caves, 1, {3320, 204, -450}) == 0);
+    assert(WayIn().step(caves, 1, {3300, 190, -450}) == -1); // started deep inside, far from both ends
+    assert(WayIn().step(caves, 1, {50, 50, 50}) == 0);   // in another cave
+    assert(way.step(caves, 0, {}) == -1);                // in the open
+    puts("ok way into caves");
+
+    // Glide: takes the short way round, never overshoots, same speed at any frame rate, snaps on warps.
+    const Vec3 nnw{-0.1f, 0, -1}, nne{0.1f, 0, -1};
+    Glide slow, fast;
+    slow.to({}, nnw, 0); fast.to({}, nnw, 0);
+    slow.to({10, 0, 0}, nne, 0.1f);
+    for (int i = 0; i < 10; i++) {
+        fast.to({10, 0, 0}, nne, 0.01f);
+        assert(std::fabs(fast.way()) <= heading(nne) + 0.001f && fast.pos().x > 0 && fast.pos().x < 10);
+    }
+    assert(near(slow.way(), fast.way()) && std::fabs(slow.pos().x - fast.pos().x) < 0.01f);
+    for (int i = 0; i < 100; i++) fast.to({10, 0, 0}, nne, 0.033f);
+    assert(near(fast.way(), heading(nne)) && std::fabs(fast.pos().x - 10) < 0.01f);
+    Glide south; south.to({}, {0.1f, 0, 1}, 0); south.to({}, {-0.1f, 0, 1}, 0.05f); // across the +-180 seam
+    assert(std::fabs(south.way()) > 3.f);
+    fast.to({500, 0, 0}, nnw, 0.01f);
+    assert(fast.pos().x == 500 && near(fast.way(), heading(nnw)));
+    puts("ok smooth arrow");
 }

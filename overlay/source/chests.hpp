@@ -16,12 +16,17 @@ struct Chest {
     uint64_t guid;
     float x, y, z;
     uint32_t name, note;
-    uint8_t mod, layer, added, pad;
+    uint8_t mod, layer, added, need; // need: 1 + index into Table::needs, 0 = always there
+    uint32_t inside;    // name of the cave, well or temple, 0 = in the open
+    Vec3 door[2];       // its entrances, all 0 = none known
+    uint16_t firstBox, boxCount; // the space inside its cave, see Table::boxes
 };
 struct Mod { uint32_t name; uint16_t firstFlag, flagCount; };
-struct FileHeader { char magic[4]; uint16_t chests, mods, flags, pad; uint32_t strings; };
-static_assert(sizeof(Chest) == 32 && sizeof(Mod) == 8 && sizeof(FileHeader) == 16);
-static_assert(sizeof(LnStateHeader) == 304 && sizeof(LnPosPacket) == 36);
+struct Need { uint32_t flag, values[7]; }; // the quest flag must have one of the values
+struct Box { int16_t from[3], to[3]; }; // in quarter metres
+struct FileHeader { char magic[4]; uint16_t chests, mods, flags, needs; uint32_t strings; uint16_t boxes, zero; };
+static_assert(sizeof(Chest) == 64 && sizeof(Mod) == 8 && sizeof(Box) == 12 && sizeof(FileHeader) == 20);
+static_assert(sizeof(Need) == 32 && sizeof(LnStateHeader) == 368 && sizeof(LnPosPacket) == 36 && sizeof(LnLivePacket) == 168);
 
 // The table packed by tools/build_chests.py.
 class Table {
@@ -30,7 +35,7 @@ public:
         FileHeader h;
         if (size < sizeof(h)) return false;
         std::memcpy(&h, data, sizeof(h));
-        const size_t want = sizeof(h) + h.chests * sizeof(Chest) + h.mods * sizeof(Mod) + h.flags * 4u + h.strings;
+        const size_t want = sizeof(h) + h.chests * sizeof(Chest) + h.mods * sizeof(Mod) + h.flags * 4u + h.needs * sizeof(Need) + h.boxes * sizeof(Box) + h.strings;
         if (std::memcmp(h.magic, "LNCH", 4) || size < want || !h.strings || data[want - 1]) return false;
         const uint8_t *p = data + sizeof(h);
         const auto take = [&p](auto &out, size_t n) {
@@ -41,11 +46,18 @@ public:
         take(all, h.chests);
         take(mods, h.mods);
         take(flags, h.flags);
+        take(needs, h.needs);
+        take(boxes, h.boxes);
         take(m_text, h.strings);
+        if (all.size() > LN_MAX_CHESTS || needs.size() > LN_MAX_NEEDS) return false;
         for (const Chest &c : all)
-            if (c.mod >= mods.size() || c.name >= h.strings || c.note >= h.strings) return false;
+            if (c.mod >= mods.size() || c.name >= h.strings || c.note >= h.strings || c.inside >= h.strings || c.need > needs.size() ||
+                c.firstBox + c.boxCount > h.boxes) return false;
         for (const Mod &m : mods)
             if (m.name >= h.strings || m.firstFlag + m.flagCount > h.flags) return false;
+        id = LN_FNV_START;
+        for (const Chest &c : all) id = ln_fnv(id, &c.guid, 8);
+        for (const Need &n : needs) id = ln_fnv(id, &n.flag, 4);
         return true;
     }
     const char *text(uint32_t offset) const { return m_text.data() + offset; }
@@ -53,6 +65,9 @@ public:
     std::vector<Chest> all;
     std::vector<Mod> mods;
     std::vector<uint32_t> flags;
+    std::vector<Need> needs;
+    std::vector<Box> boxes;
+    uint32_t id = 0; // of this list; the bridge's live reports carry the same
 
 private:
     std::vector<char> m_text;
@@ -68,7 +83,8 @@ inline uint8_t layerAt(float y) {
     return y >= 750.f ? LnLayer_Sky : y < -50.f ? LnLayer_Depths : LnLayer_Surface;
 }
 
-// The file the bridge writes after each save. A partial or damaged file is refused.
+// The file the bridge writes after each save, kept current by its live reports.
+// A partial or damaged file is refused.
 struct State {
     LnStateHeader head{};
     std::vector<uint64_t> opened; // sorted
@@ -89,6 +105,33 @@ struct State {
         head = h;
         opened = std::move(guids);
         return true;
+    }
+    // Take over what the running game says. Returns false for a report about another chest list.
+    // `fresh` gets the chests opened since the last call.
+    bool apply(const Table &t, const LnLivePacket &p, std::vector<uint16_t> &fresh) {
+        if (p.magic != LN_LIVE_MAGIC || p.table_id != t.id) return false;
+        for (size_t i = 0; i < t.all.size(); i++) {
+            const uint64_t guid = t.all[i].guid;
+            const bool now = p.opened[i / 32] >> (i % 32) & 1;
+            const auto at = std::lower_bound(opened.begin(), opened.end(), guid);
+            const bool was = at != opened.end() && *at == guid;
+            if (now && !was) {
+                opened.insert(at, guid);
+                fresh.push_back(static_cast<uint16_t>(i));
+            } else if (!now && was) {
+                opened.erase(at); // an older save was loaded
+            }
+        }
+        for (size_t i = 0; i < t.needs.size(); i++) head.progress[i] = {t.needs[i].flag, p.progress[i]};
+        return true;
+    }
+    // False while the quest that makes the chest appear is not far enough.
+    bool isThere(const Table &t, const Chest &c) const {
+        if (!c.need) return true;
+        const Need &n = t.needs[c.need - 1];
+        for (const LnProgress &p : head.progress)
+            if (p.flag == n.flag) return p.value && std::find(std::begin(n.values), std::end(n.values), p.value) != std::end(n.values);
+        return false;
     }
     bool isOpen(uint64_t guid) const { return std::binary_search(opened.begin(), opened.end(), guid); }
     bool hasFlag(uint32_t f) const {
@@ -113,8 +156,9 @@ inline std::vector<bool> detectMods(const Table &t, const State &s) {
 }
 
 // Indexes of chests still to open, from mods found in the save. A base-game chest that an
-// installed mod refills is listed once, with the mod's contents.
-inline std::vector<uint16_t> unopened(const Table &t, const State &s) {
+// installed mod refills is listed once, with the mod's contents. Chests that a quest has yet to
+// make appear are left out, or are the only ones listed with `later`.
+inline std::vector<uint16_t> unopened(const Table &t, const State &s, bool later = false) {
     const std::vector<bool> on = detectMods(t, s);
     const auto refilled = [&](const Chest &c) {
         return c.mod == 0 && std::any_of(t.all.begin(), t.all.end(), [&](const Chest &o) {
@@ -124,7 +168,7 @@ inline std::vector<uint16_t> unopened(const Table &t, const State &s) {
     std::vector<uint16_t> out;
     for (size_t i = 0; i < t.all.size(); i++) {
         const Chest &c = t.all[i];
-        if (on[c.mod] && !s.isOpen(c.guid) && !refilled(c)) out.push_back(static_cast<uint16_t>(i));
+        if (on[c.mod] && !s.isOpen(c.guid) && !refilled(c) && s.isThere(t, c) != later) out.push_back(static_cast<uint16_t>(i));
     }
     return out;
 }
@@ -135,9 +179,11 @@ inline float distance(const Vec3 &from, const Chest &c) {
 }
 
 // Clockwise from north, in radians. +X is east and +Z is south on the TOTK map.
-inline float bearing(const Vec3 &from, const Chest &c) { return std::atan2(c.x - from.x, from.z - c.z); }
+template <typename P> // a Chest or a Vec3
+float bearing(const Vec3 &from, const P &c) { return std::atan2(c.x - from.x, from.z - c.z); }
 
-inline const char *compass(const Vec3 &from, const Chest &c) {
+template <typename P>
+const char *compass(const Vec3 &from, const P &c) {
     static const char *const dirs[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
     return dirs[static_cast<int>(std::lround(bearing(from, c) / (2.f * 3.14159265f) * 8.f) + 8) % 8];
 }
@@ -187,30 +233,81 @@ private:
     bool m_pinned = false;
 };
 
-// Rows of a navigation arrow of radius r, turned clockwise from up. emit(x, y, width).
-template <typename F>
-void arrow(float cx, float cy, float r, float angle, F emit) {
-    static constexpr float shape[4][2] = {{0.f, -1.f}, {0.68f, 0.66f}, {0.f, 0.32f}, {-0.68f, 0.66f}};
-    const float sn = std::sin(angle), cs = std::cos(angle);
-    float px[4], py[4];
-    for (int i = 0; i < 4; i++) {
-        px[i] = cx + r * (shape[i][0] * cs - shape[i][1] * sn);
-        py[i] = cy + r * (shape[i][0] * sn + shape[i][1] * cs);
+inline float distance(const Vec3 &a, const Vec3 &b) { return std::hypot(b.x - a.x, b.y - a.y, b.z - a.z); }
+inline bool known(const Vec3 &door) { return door.x != 0 || door.y != 0 || door.z != 0; }
+
+// Distance on the map, without the height.
+template <typename P> // a Chest or a Vec3
+float across(const Vec3 &from, const P &to) { return std::hypot(to.x - from.x, to.z - from.z); }
+
+// Is this place inside the chest's cave, or at most `margin` metres out of it?
+inline bool inCave(const Table &t, const Chest &c, const Vec3 &at, float margin) {
+    const float p[3] = {at.x * 4, at.y * 4, at.z * 4};
+    for (size_t i = c.firstBox; i < size_t(c.firstBox) + c.boxCount; i++) {
+        const Box &b = t.boxes[i];
+        bool in = true;
+        for (int k = 0; k < 3; k++) in &= p[k] >= b.from[k] - margin * 4 && p[k] <= b.to[k] + margin * 4;
+        if (in) return true;
     }
-    for (int y = static_cast<int>(cy - r) - 1; y <= static_cast<int>(cy + r) + 1; y++) {
-        const float mid = y + 0.5f;
-        float cut[4];
-        int n = 0;
-        for (int i = 0; i < 4; i++) {
-            const int j = (i + 1) % 4;
-            if ((py[i] <= mid) != (py[j] <= mid)) cut[n++] = px[i] + (mid - py[i]) * (px[j] - px[i]) / (py[j] - py[i]);
-        }
-        std::sort(cut, cut + n);
-        for (int i = 0; i + 1 < n; i += 2) {
-            const int from = static_cast<int>(std::lround(cut[i])), to = static_cast<int>(std::lround(cut[i + 1]));
-            if (to > from) emit(from, y, to - from);
-        }
-    }
+    return false;
 }
+
+// For a chest in a cave: the way in while Link is outside, the chest itself while he is in there.
+class WayIn {
+public:
+    static constexpr float Through = 12.f; // this close to an entrance counts as going in
+    static constexpr float Leave = 6.f;    // this far out of the cave counts as having left
+
+    // Entrance (0 or 1) to go to, or -1 to go straight to the chest. Call for every position.
+    int step(const Table &t, int index, const Vec3 &link) {
+        const Chest &c = t.all[index];
+        if (index != m_index) m_index = index, m_in = false;
+        int best = -1;
+        float way = 0;
+        bool atDoor = false;
+        for (int i = 0; i < 2; i++) {
+            if (!known(c.door[i])) continue;
+            const float d = distance(link, c.door[i]);
+            atDoor |= d <= Through;
+            if (best < 0 || d + distance(c.door[i], c) < way) best = i, way = d + distance(c.door[i], c);
+        }
+        if (best < 0) return -1;
+        m_in = atDoor || inCave(t, c, link, m_in ? Leave : 0.f);
+        return m_in ? -1 : best;
+    }
+
+private:
+    int m_index = -1;
+    bool m_in = false;
+};
+
+// Glides the drawn direction and position towards the latest update, so the arrow turns
+// smoothly between them. Works in real time: the frame rate does not change the speed.
+class Glide {
+public:
+    static constexpr float Tau = 0.11f;   // seconds to cover about two thirds of the way
+    static constexpr float Jump = 60.f;   // metres; further than this is a warp
+
+    void to(const Vec3 &pos, const Vec3 &front, float dt) {
+        const float way = heading(front);
+        const float dx = pos.x - m_pos.x, dy = pos.y - m_pos.y, dz = pos.z - m_pos.z;
+        if (!m_set || dx * dx + dy * dy + dz * dz > Jump * Jump) {
+            m_set = true;
+            m_pos = pos;
+            m_way = way;
+            return;
+        }
+        const float k = 1.f - std::exp(-std::max(dt, 0.f) / Tau);
+        m_pos = {m_pos.x + dx * k, m_pos.y + dy * k, m_pos.z + dz * k};
+        m_way = std::remainder(m_way + std::remainder(way - m_way, 2.f * 3.14159265f) * k, 2.f * 3.14159265f);
+    }
+    const Vec3 &pos() const { return m_pos; }
+    float way() const { return m_way; }
+
+private:
+    Vec3 m_pos;
+    float m_way = 0;
+    bool m_set = false;
+};
 
 } // namespace chests

@@ -7,6 +7,7 @@ Without a backup only the made-up saves are checked.
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 import struct
@@ -30,8 +31,13 @@ SLOT = re.compile(r"(?:^|/)(01/)?slot_0(\d)/progress\.sav$")
 
 def compile_tools(tmp: Path) -> None:
     mods, chests = build_chests.load()
+    caves = json.loads(build_chests.CAVES.read_text())
+    for c in chests:
+        if (c.get("way") or {}).get("in"):
+            at = [4 * c[k] for k in "xyz"]
+            assert any(all(b[k] <= at[k] <= b[k + 3] for k in range(3)) for b in caves[c["way"]["name"]]), c["name"]
     (tmp / "chests.bin").write_bytes(build_chests.pack(mods, chests))
-    (tmp / "mod_flags.h").write_text(build_chests.flags_header(mods))
+    (tmp / "mod_flags.h").write_text(build_chests.flags_header(mods, chests))
     src = (REPO / "bridge" / "bridge.c").read_text()
     (tmp / "save_scan.inc").write_text(src.split("/* [save-scan] */")[1].split("/* [/save-scan] */")[0])
     inc = [f"-I{tmp}", f"-I{REPO / 'bridge'}", f"-I{HERE.parent / 'source'}"]
@@ -40,6 +46,7 @@ def compile_tools(tmp: Path) -> None:
     subprocess.run(["c++", "-std=c++20", *san, *inc, str(HERE / "dump.cpp"), "-o", str(tmp / "dump")], check=True)
     subprocess.run(["c++", "-std=c++20", *san, *inc, str(HERE / "test_guide.cpp"), "-o", str(tmp / "guide")], check=True)
     subprocess.run([tmp / "guide"], check=True)
+    subprocess.run(["c++", "-std=c++20", *san, *inc, str(HERE / "live_flags.cpp"), "-o", str(tmp / "live")], check=True)
 
 
 def dump(tmp: Path, *args: object) -> tuple[list[str], dict[str, bool], list[list[str]]]:
@@ -55,6 +62,7 @@ def expected(raw: bytes, mods: list[dict], chests: list[dict], at, layer=None) -
     status, _ = sp.evaluate_mods(sp.load_mods(build_chests.DATA / "mods.json"), table, guids)
     on = {"Base game": True, **{m["name"]: m["detected"] for m in status}}
     live = [c for c in chests if on[mods[c["mod"]]["name"]] and int(c["guid"]) not in guids]
+    live = [c for c in live if not c.get("need") or table.get(c["need"]["flag"]) in c["need"]["values"]]
     taken = {c["guid"] for c in live if c["mod"]}
     live = [c for c in live if c["mod"] or c["guid"] not in taken]
     if layer is not None:
@@ -111,12 +119,15 @@ def main() -> None:
         check(tmp, build_synthetic_save(base, [added], (1.0, 2.0, 3.0)), (1, 5), "mod found by an opened chest")
         flags = [(f, 0) for f in build_chests.all_flags(mods)]
         check(tmp, build_synthetic_save(base + flags, sorted({int(c["guid"]) for c in chests}), (1.0, 2.0, 3.0)), (0, 3), "everything opened")
+        done = list({c["need"]["flag"]: c["need"]["values"][-1] for c in chests if c.get("need")}.items())
+        check(tmp, build_synthetic_save(base + flags + done, [], (1.0, 2.0, 3.0)), (1, 1), "quests done, nothing opened")
+        subprocess.run([tmp / "live", tmp / "chests.bin", tmp / "state.bin"], check=True)
         many = list(range(1, 5001))  # GUID list spans several read blocks
         filler = [(0x10000000 + i, 0) for i in range(6000)]
         check(tmp, build_synthetic_save(filler + base + flags, many, (-5.0, -400.0, 9.0)), (1, 2), "long tables")
 
         whole = (tmp / "state.bin").read_bytes()
-        for bad in (whole[:-8], whole[:100], b"", b"\0" * 304 + whole[304:], whole[:400] + b"\1" + whole[401:]):
+        for bad in (whole[:-8], whole[:100], b"", b"\0" * 368 + whole[368:], whole[:400] + b"\1" + whole[401:]):
             (tmp / "state.bin").write_bytes(bad)
             rc = subprocess.run([tmp / "dump", tmp / "chests.bin", tmp / "state.bin"], capture_output=True).returncode
             assert rc == 3, "a damaged state file was accepted"

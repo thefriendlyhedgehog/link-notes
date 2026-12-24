@@ -2,6 +2,7 @@
 """Local Link Notes web server + Switch 2 UDP telemetry + strictly read-only FTP sync."""
 from __future__ import annotations
 
+import base64
 import ftplib
 import hmac
 import io
@@ -32,6 +33,9 @@ DATA_PATH = DATA_DIR / "items.json"
 ACTOR_NAMES_PATH = DATA_DIR / "actor_names.json"
 MODS_PATH = DATA_DIR / "mods.json"
 NOTES_PATH = DATA_DIR / "notes.json"
+NOTES_AUDIO_DIR = DATA_DIR / "notes_audio"
+NOTE_AUDIO_TYPES = ("audio/webm", "audio/ogg", "audio/mp4")
+NOTE_AUDIO_MAX = 8 * 1024 * 1024
 ITEMBOX_PATH = DATA_DIR / "itembox.json"
 AUTOBUILDS_PATH = DATA_DIR / "autobuilds.json"
 AUTOBUILDS_BIN_DIR = DATA_DIR / "autobuilds"
@@ -838,6 +842,10 @@ class AppState:
             return True
 
 
+def _safe_note_id(rid: str) -> str:
+    return "".join(c for c in rid if c.isalnum() or c in "_-") or "_"
+
+
 def _lan_ip() -> str:
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1120,6 +1128,16 @@ class NotesHandler(BaseHTTPRequestHandler):
             with STATE.lock:
                 self._send_json(200, list(STATE.notes))
             return
+        if path.startswith("/api/notes/") and path.endswith("/audio"):
+            rid = path[len("/api/notes/") : -len("/audio")]
+            with STATE.lock:
+                note = next((n for n in STATE.notes if n.get("id") == rid and n.get("audio")), None)
+            clip = NOTES_AUDIO_DIR / _safe_note_id(rid)
+            if note is None or not clip.is_file():
+                self._send_json(404, {"error": "Recording not found"})
+            else:
+                self._send_bytes(200, clip.read_bytes(), note["audio"])
+            return
         if path == "/api/itembox":
             with STATE.lock:
                 self._send_json(200, [_enrich_itembox_record(it) for it in STATE.itembox])
@@ -1358,6 +1376,22 @@ class NotesHandler(BaseHTTPRequestHandler):
                     "layer": payload.get("layer") if payload.get("layer") in ("sky", "surface", "depths") else "surface",
                     "created_at": now_iso,
                 }
+                if payload.get("stamp"):  # the in-game stamp these details belong to
+                    rec["stamp"] = str(payload["stamp"])[:64]
+                if payload.get("audio"):
+                    ctype = str(payload.get("audio_type") or "").split(";")[0].strip().lower()
+                    try:
+                        clip = base64.b64decode(str(payload["audio"]), validate=True)
+                    except ValueError:
+                        clip = b""
+                    if ctype not in NOTE_AUDIO_TYPES or not clip or len(clip) > NOTE_AUDIO_MAX:
+                        self._send_json(400, {"error": "Unsupported voice recording"})
+                        return
+                    rec["id"] = uuid.uuid4().hex[:12]
+                    NOTES_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+                    (NOTES_AUDIO_DIR / rec["id"]).write_bytes(clip)
+                    rec["audio"] = ctype
+                    rec["audio_ms"] = max(0, int(payload.get("audio_ms") or 0))
                 self._send_json(200, STATE._add_record("notes", NOTES_PATH, rec))
                 return
 
@@ -1419,6 +1453,8 @@ class NotesHandler(BaseHTTPRequestHandler):
                         STATE.delete_autobuild_files(rid)
                     elif attr == "photos":
                         STATE.delete_photo_files(rid)
+                    elif attr == "notes":
+                        (NOTES_AUDIO_DIR / _safe_note_id(rid)).unlink(missing_ok=True)
                     self._send_json(200, {"deleted": rid})
                 else:
                     self._send_json(404, {"error": "Not found"})
