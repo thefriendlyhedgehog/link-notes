@@ -16,6 +16,7 @@ mkdir -p "$BUILD/gen" "$BUILD/obj" "$BUILD/dex" "$BUILD/assets/public" "$BUILD/a
 cp -R "$ROOT/../server/public/." "$BUILD/assets/public/"
 cp "$ROOT/../server/data/items.json" "$BUILD/assets/data/"
 cp "$ROOT/../server/data/actor_names.json" "$BUILD/assets/data/"
+cp "$ROOT/../server/data/mods.json" "$BUILD/assets/data/"
 
 # Compile resources
 "$BT/aapt2" compile --dir "$ROOT/res" -o "$BUILD/res.zip"

@@ -732,8 +732,30 @@ html, body {
   cursor: pointer;
 }
 
-.filter-grid {
+.drawer-scroll {
   overflow-y: auto;
+  min-height: 0;
+}
+
+.mod-heading {
+  margin: 14px 0 2px;
+  font-size: 14px;
+}
+
+.mod-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+.mod-chip span {
+  text-align: left;
+}
+
+.mod-chip .filter-count {
+  flex-shrink: 0;
+}
+
+.filter-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
   gap: 7px;

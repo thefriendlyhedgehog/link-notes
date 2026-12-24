@@ -279,7 +279,48 @@ def build_medals(categories: dict[str, dict[str, Any]], stats: dict[str, Any]) -
     return medals
 
 
-def parse_save_bytes(raw_bytes: bytes, items: list[dict[str, Any]]) -> dict[str, Any]:
+def load_mods(path: Path | str) -> dict[str, Any]:
+    """Load the optional mod overlay ({"mods": [...], "items": [...]}); empty if absent."""
+    p = Path(path)
+    if not p.is_file():
+        return {"mods": [], "items": []}
+    data = json.loads(p.read_text(encoding="utf-8"))
+    return {"mods": data.get("mods", []), "items": data.get("items", [])}
+
+
+def evaluate_mods(
+    overlay: dict[str, Any] | None, table: dict[int, int], guids: set[int]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Return (per-mod status, opened mod chest ids).
+
+    A mod counts as installed when the save holds one of the flags only that mod
+    registers, or when a chest that only exists with that mod has been opened.
+    Kept apart from the base-game categories so stock completion never changes.
+    """
+    status: dict[str, dict[str, Any]] = {}
+    for m in (overlay or {}).get("mods", []):
+        status[m["id"]] = {
+            "id": m["id"],
+            "name": m["name"],
+            "detected": any(int(h) in table for h in m.get("flags", [])),
+            "done": 0,
+            "total": 0,
+        }
+    done_ids: list[str] = []
+    for item in (overlay or {}).get("items", []):
+        st = status[item["mod"]]
+        st["total"] += 1
+        if _eval_item(item, table, guids)[0]:
+            st["done"] += 1
+            done_ids.append(item["id"])
+            if item.get("added"):
+                st["detected"] = True
+    return list(status.values()), done_ids
+
+
+def parse_save_bytes(
+    raw_bytes: bytes, items: list[dict[str, Any]], overlay: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Parse raw `progress.sav` or JKSV `.zip` and evaluate completion against `items`."""
     buf, source_entry = extract_progress_sav(raw_bytes)
     table, guid_offset = read_table(buf)
@@ -310,6 +351,8 @@ def parse_save_bytes(raw_bytes: bytes, items: list[dict[str, Any]]) -> dict[str,
         elif is_disc:
             bucket["discovered"] += 1
             discovered_ids.append(item["id"])
+
+    mods, mod_done_ids = evaluate_mods(overlay, table, guids)
 
     # Compute official-style map completion percentage (100% map objects)
     map_cats = (
@@ -358,12 +401,13 @@ def parse_save_bytes(raw_bytes: bytes, items: list[dict[str, Any]]) -> dict[str,
         "stats": stats,
         "categories": ordered_categories,
         "medals": build_medals(categories, stats),
-        "done_ids": done_ids,
+        "mods": mods,
+        "done_ids": done_ids + mod_done_ids,
         "discovered_ids": discovered_ids,
     }
 
 
-def empty_summary(items: list[dict[str, Any]]) -> dict[str, Any]:
+def empty_summary(items: list[dict[str, Any]], overlay: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return a clean zeroed state when no save has been loaded yet."""
     categories: dict[str, dict[str, int]] = {}
     korok_seeds_total = 0
@@ -416,6 +460,7 @@ def empty_summary(items: list[dict[str, Any]]) -> dict[str, Any]:
         "stats": stats,
         "categories": ordered_categories,
         "medals": build_medals(categories, stats),
+        "mods": evaluate_mods(overlay, {}, set())[0],
         "done_ids": [],
         "discovered_ids": [],
     }

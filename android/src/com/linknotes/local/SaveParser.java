@@ -225,7 +225,53 @@ public final class SaveParser {
         return medals;
     }
 
-    public static JSONObject emptySummary(JSONArray items) throws Exception {
+    /** GUIDs are unsigned 64-bit strings; JSONObject.getLong would round them through a double. */
+    private static long parseGuid(JSONObject it) throws Exception {
+        return Long.parseUnsignedLong(it.getString("guid"));
+    }
+
+    /**
+     * Per-mod status for the optional overlay (mods.json). A mod counts as installed when the save
+     * holds a flag only that mod registers, or a chest that only exists with it was opened. Kept
+     * apart from base-game categories so stock completion never changes.
+     */
+    private static JSONArray evaluateMods(JSONObject overlay, Map<Integer, Integer> table,
+                                          Set<Long> guids, JSONArray doneIds) throws Exception {
+        JSONArray out = new JSONArray();
+        JSONArray mods = overlay == null ? null : overlay.optJSONArray("mods");
+        JSONArray chests = overlay == null ? null : overlay.optJSONArray("items");
+        if (mods == null || chests == null) return out;
+        Map<String, JSONObject> status = new HashMap<>();
+        for (int i = 0; i < mods.length(); i++) {
+            JSONObject m = mods.getJSONObject(i);
+            JSONArray flags = m.getJSONArray("flags");
+            boolean detected = false;
+            for (int j = 0; j < flags.length() && !detected; j++) {
+                detected = table.containsKey((int) flags.getLong(j));
+            }
+            JSONObject st = new JSONObject();
+            st.put("id", m.getString("id"));
+            st.put("name", m.getString("name"));
+            st.put("detected", detected);
+            st.put("done", 0);
+            st.put("total", 0);
+            status.put(m.getString("id"), st);
+            out.put(st);
+        }
+        for (int i = 0; i < chests.length(); i++) {
+            JSONObject it = chests.getJSONObject(i);
+            JSONObject st = status.get(it.getString("mod"));
+            st.put("total", st.getInt("total") + 1);
+            if (guids.contains(parseGuid(it))) {
+                st.put("done", st.getInt("done") + 1);
+                doneIds.put(it.getString("id"));
+                if (it.optBoolean("added", false)) st.put("detected", true);
+            }
+        }
+        return out;
+    }
+
+    public static JSONObject emptySummary(JSONArray items, JSONObject overlay) throws Exception {
         Map<String, int[]> cats = new LinkedHashMap<>();
         int korokTotal = 0;
         for (int i = 0; i < items.length(); i++) {
@@ -274,12 +320,13 @@ public final class SaveParser {
         res.put("stats", stats);
         res.put("categories", ordered);
         res.put("medals", buildMedals(cats, 0, korokTotal));
+        res.put("mods", evaluateMods(overlay, new HashMap<>(), new HashSet<>(), new JSONArray()));
         res.put("done_ids", new JSONArray());
         res.put("discovered_ids", new JSONArray());
         return res;
     }
 
-    public static JSONObject parseSaveBytes(byte[] rawBytes, JSONArray items) throws Exception {
+    public static JSONObject parseSaveBytes(byte[] rawBytes, JSONArray items, JSONObject overlay) throws Exception {
         ExtractedSave ex = extractProgressSav(rawBytes);
         byte[] buf = ex.buf;
         if (buf.length < TABLE_START + 8 || readU32LE(buf, 0) != HEADER_MAGIC) {
@@ -325,8 +372,7 @@ public final class SaveParser {
             boolean isDone = false;
             boolean isDisc = false;
             if ("guid".equals(rule)) {
-                long g = it.getLong("guid");
-                isDone = guids.contains(g);
+                isDone = guids.contains(parseGuid(it));
                 if (!isDone && !it.isNull("fallback_hash")) {
                     int fh = (int) it.getLong("fallback_hash");
                     isDone = table.getOrDefault(fh, 0) != 0;
@@ -429,6 +475,7 @@ public final class SaveParser {
         res.put("stats", stats);
         res.put("categories", ordered);
         res.put("medals", buildMedals(cats, korokSeeds, korokTotal));
+        res.put("mods", evaluateMods(overlay, table, guids, doneIds));
         res.put("done_ids", doneIds);
         res.put("discovered_ids", discIds);
         return res;
