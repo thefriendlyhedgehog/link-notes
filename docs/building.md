@@ -31,3 +31,12 @@ python3 server.py
 ```
 
 Open `http://localhost:8765` locally or `http://<your-lan-ip>:8765` from any device on your Wi-Fi.
+
+---
+
+## Mod overlay (`server/data/mods.json`)
+
+Optional data for mod chests and mod item names, kept apart from `items.json`. Both the Python server and the Android app load it and work without it.
+
+- `mods[]`: `id`, `name`, `color`, `flags` (GameData hashes only that mod registers; any of them in `progress.sav` means the mod is installed), and `names` (actor id → item name, used when the mod is detected).
+- `items[]`: same shape as `items.json`, plus `mod`, `set` (outfit), `added` (the chest does not exist in the base game), and `note` (story requirement). `guid` is the map actor's unsigned 64-bit hash as a string; it appears in the save once the chest is opened.

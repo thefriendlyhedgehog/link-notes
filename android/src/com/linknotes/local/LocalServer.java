@@ -61,7 +61,8 @@ public final class LocalServer {
 
     private final Object lock = new Object();
     private byte[] itemsBytes;
-    private byte[] actorNamesBytes;
+    private byte[] modsBytes;
+    private JSONObject modsOverlay;
     private JSONArray itemsArray;
     private Map<String, String> actorNames = new HashMap<>();
 
@@ -110,8 +111,7 @@ public final class LocalServer {
             itemsArray = new JSONArray();
         }
         try {
-            actorNamesBytes = readAsset("data/actor_names.json");
-            JSONObject obj = new JSONObject(new String(actorNamesBytes, StandardCharsets.UTF_8));
+            JSONObject obj = new JSONObject(new String(readAsset("data/actor_names.json"), StandardCharsets.UTF_8));
             java.util.Iterator<String> it = obj.keys();
             while (it.hasNext()) {
                 String k = it.next();
@@ -119,7 +119,14 @@ public final class LocalServer {
             }
         } catch (Exception e) {
             Log.w(TAG, "actor_names.json not loaded", e);
-            actorNamesBytes = "{}".getBytes(StandardCharsets.UTF_8);
+        }
+        try {
+            modsBytes = readAsset("data/mods.json");
+            modsOverlay = new JSONObject(new String(modsBytes, StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.w(TAG, "mods.json not loaded", e);
+            modsBytes = "{\"mods\":[],\"items\":[]}".getBytes(StandardCharsets.UTF_8);
+            modsOverlay = null;
         }
 
         try {
@@ -150,7 +157,7 @@ public final class LocalServer {
             lastSync.put("source", JSONObject.NULL);
             lastSync.put("filename", JSONObject.NULL);
 
-            summary = SaveParser.emptySummary(itemsArray);
+            summary = SaveParser.emptySummary(itemsArray, modsOverlay);
             File latestSav = new File(savesDir, "latest_progress.sav");
             if (latestSav.isFile()) {
                 try {
@@ -351,7 +358,11 @@ public final class LocalServer {
                 return;
             }
             if ("/api/actor-names".equals(path)) {
-                sendResponse(out, 200, "application/json; charset=utf-8", actorNamesBytes, null);
+                sendJson(out, 200, new JSONObject(currentActorNames()).toString());
+                return;
+            }
+            if ("/api/mods".equals(path)) {
+                sendResponse(out, 200, "application/json; charset=utf-8", modsBytes, null);
                 return;
             }
             if ("/api/state".equals(path)) {
@@ -826,7 +837,7 @@ public final class LocalServer {
     }
 
     private void applySave(byte[] rawBytes, String filename, String source) throws Exception {
-        JSONObject parsed = SaveParser.parseSaveBytes(rawBytes, itemsArray);
+        JSONObject parsed = SaveParser.parseSaveBytes(rawBytes, itemsArray, modsOverlay);
         writeFileBytes(new File(savesDir, "latest_progress.sav"), rawBytes);
         synchronized (lock) {
             summary = parsed;
@@ -1182,8 +1193,41 @@ public final class LocalServer {
         return out;
     }
 
+    /** Item-name tables of overlay mods, first listed first; only those detected in the save if asked. */
+    private java.util.List<JSONObject> modNames(boolean detectedOnly) {
+        java.util.List<JSONObject> out = new java.util.ArrayList<>();
+        JSONArray mods = modsOverlay == null ? null : modsOverlay.optJSONArray("mods");
+        JSONArray status;
+        synchronized (lock) {
+            status = summary == null ? null : summary.optJSONArray("mods");
+        }
+        if (mods == null || status == null) return out;
+        for (int i = 0; i < mods.length(); i++) {
+            JSONObject names = mods.optJSONObject(i).optJSONObject("names");
+            JSONObject st = status.optJSONObject(i); // same order as the overlay
+            if (names != null && (!detectedOnly || (st != null && st.optBoolean("detected", false)))) out.add(names);
+        }
+        return out;
+    }
+
+    private Map<String, String> currentActorNames() {
+        Map<String, String> all = new HashMap<>(actorNames);
+        java.util.List<JSONObject> tables = modNames(true);
+        for (int i = tables.size() - 1; i >= 0; i--) { // first listed mod wins
+            java.util.Iterator<String> it = tables.get(i).keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                all.put(k, tables.get(i).optString(k, k));
+            }
+        }
+        return all;
+    }
+
     private String displayName(String id) {
-        return actorNames.getOrDefault(id, id);
+        for (JSONObject t : modNames(true)) if (t.has(id)) return t.optString(id, id);
+        if (actorNames.containsKey(id)) return actorNames.get(id);
+        for (JSONObject t : modNames(false)) if (t.has(id)) return t.optString(id, id);
+        return id;
     }
 
     private static String inferCategory(String id) {

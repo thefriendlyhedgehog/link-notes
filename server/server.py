@@ -30,6 +30,7 @@ PUBLIC_DIR = ROOT / "public"
 DATA_DIR = ROOT / "data"
 DATA_PATH = DATA_DIR / "items.json"
 ACTOR_NAMES_PATH = DATA_DIR / "actor_names.json"
+MODS_PATH = DATA_DIR / "mods.json"
 NOTES_PATH = DATA_DIR / "notes.json"
 ITEMBOX_PATH = DATA_DIR / "itembox.json"
 AUTOBUILDS_PATH = DATA_DIR / "autobuilds.json"
@@ -57,7 +58,7 @@ ACTOR_NAMES: dict[str, str] = _load_actor_names()
 
 
 def _actor_display_name(actor_id: str) -> str:
-    return ACTOR_NAMES.get(actor_id, actor_id)
+    return STATE.actor_name(actor_id)
 
 
 def _enrich_itembox_record(it: dict[str, Any]) -> dict[str, Any]:
@@ -181,7 +182,9 @@ class AppState:
         self.lock = threading.Lock()
         self.items: list[dict[str, Any]] = save_parser.load_items(DATA_PATH)
         self.items_json_bytes: bytes = DATA_PATH.read_bytes()
-        self.summary: dict[str, Any] = save_parser.empty_summary(self.items)
+        self.overlay: dict[str, Any] = save_parser.load_mods(MODS_PATH)
+        self.overlay_json_bytes: bytes = json.dumps(self.overlay, ensure_ascii=False).encode("utf-8")
+        self.summary: dict[str, Any] = save_parser.empty_summary(self.items, self.overlay)
         self.last_sync: dict[str, Any] = {"method": None, "filename": None, "timestamp": None}
         self.live: dict[str, Any] = {
             "active": False,
@@ -218,6 +221,25 @@ class AppState:
         PHOTOS_BIN_DIR.mkdir(parents=True, exist_ok=True)
         self._load_latest_local_save()
 
+    def _detected_mods(self) -> list[dict[str, Any]]:
+        on = {m["id"] for m in self.summary.get("mods", []) if m["detected"]}
+        return [m for m in self.overlay["mods"] if m["id"] in on]
+
+    def actor_names(self) -> dict[str, str]:
+        """Stock item names plus the names used by mods detected in the loaded save."""
+        names = dict(ACTOR_NAMES)
+        for m in reversed(self._detected_mods()):  # first listed mod wins
+            names.update(m.get("names", {}))
+        return names
+
+    def actor_name(self, actor_id: str) -> str:
+        for m in self._detected_mods():
+            if actor_id in m.get("names", {}):
+                return m["names"][actor_id]
+        if actor_id in ACTOR_NAMES:
+            return ACTOR_NAMES[actor_id]
+        return next((m["names"][actor_id] for m in self.overlay["mods"] if actor_id in m.get("names", {})), actor_id)
+
     def _load_latest_local_save(self) -> None:
         files = sorted(
             [p for p in SAVES_DIR.iterdir() if p.is_file() and p.suffix.lower() in (".sav", ".zip")],
@@ -226,7 +248,7 @@ class AppState:
         )
         for p in files:
             try:
-                parsed = save_parser.parse_save_bytes(p.read_bytes(), self.items)
+                parsed = save_parser.parse_save_bytes(p.read_bytes(), self.items, self.overlay)
                 self.summary = parsed
                 mtime = p.stat().st_mtime
                 self.last_sync = {
@@ -250,7 +272,7 @@ class AppState:
                 continue
 
     def apply_save(self, raw_bytes: bytes, filename: str, method: str) -> dict[str, Any]:
-        parsed = save_parser.parse_save_bytes(raw_bytes, self.items)
+        parsed = save_parser.parse_save_bytes(raw_bytes, self.items, self.overlay)
         safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename).name) or "progress.sav"
         if safe_name.startswith("live_slot_"):
             dest = SAVES_DIR / "latest_live_progress.sav"
@@ -1077,7 +1099,10 @@ class NotesHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, STATE.items_json_bytes, "application/json; charset=utf-8")
             return
         if path == "/api/actor-names":
-            self._send_json(200, ACTOR_NAMES)
+            self._send_json(200, STATE.actor_names())
+            return
+        if path == "/api/mods":
+            self._send_bytes(200, STATE.overlay_json_bytes, "application/json; charset=utf-8")
             return
         if path == "/api/state":
             self._send_json(200, STATE.get_state())

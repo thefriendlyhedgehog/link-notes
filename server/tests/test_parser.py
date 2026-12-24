@@ -104,5 +104,45 @@ def test_parse_raw_and_zip() -> None:
     print("All save_parser tests passed.")
 
 
+def test_mod_overlay() -> None:
+    items = save_parser.load_items(ROOT / "data" / "items.json")
+    overlay = save_parser.load_mods(ROOT / "data" / "mods.json")
+    mods = {m["id"]: m for m in overlay["mods"]}
+    chests = overlay["items"]
+    stock_ids = {x["id"] for x in items}
+    assert chests and len({c["id"] for c in chests}) == len(chests)
+    assert all(c["mod"] in mods and c["id"] not in stock_ids for c in chests)
+    assert all(0 < int(c["guid"]) < 2**64 for c in chests)
+
+    def status(**kw):
+        res = save_parser.parse_save_bytes(build_synthetic_save(**kw), items, overlay)
+        return res, {m["id"]: m for m in res["mods"]}
+
+    stock, st = status(entries=[], guids=[])
+    assert not any(m["detected"] or m["done"] for m in st.values())
+
+    # One unique flag switches on only its own mod, and never touches base-game totals.
+    for mid, mod in mods.items():
+        res, st = status(entries=[(mod["flags"][0], 0)], guids=[])
+        assert [k for k, m in st.items() if m["detected"]] == [mid]
+        assert res["stats"] == stock["stats"] and res["medals"] == stock["medals"]
+
+    # Opened chest above the signed 64-bit range; a mod-only chest also proves the mod.
+    big = next(c for c in chests if int(c["guid"]) >= 2**63 and c.get("added"))
+    res, st = status(entries=[], guids=[int(big["guid"])])
+    assert big["id"] in res["done_ids"] and st[big["mod"]]["detected"] and st[big["mod"]]["done"] == 1
+
+    # A stock chest that a mod refilled exists in every save, so it proves nothing.
+    refilled = next(c for c in chests if not c.get("added"))
+    res, st = status(entries=[], guids=[int(refilled["guid"])])
+    assert not st[refilled["mod"]]["detected"]
+
+    # Without the overlay file nothing changes.
+    assert save_parser.load_mods(ROOT / "data" / "missing.json") == {"mods": [], "items": []}
+    assert save_parser.parse_save_bytes(build_synthetic_save([], []), items)["mods"] == []
+    print("Mod overlay tests passed.")
+
+
 if __name__ == "__main__":
     test_parse_raw_and_zip()
+    test_mod_overlay()

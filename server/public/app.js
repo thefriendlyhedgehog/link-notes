@@ -9,8 +9,8 @@
   ]);
   const BOSS_CATS = new Set(["hinox", "talus", "molduga", "flux_construct", "frox", "gleeok"]);
   const CAVE_CATS = new Set(["cave", "well", "bubbul", "chasm"]);
-  const SKY_CATS = new Set(["shrine", "hidden_korok", "sages_will", "old_map", "flux_construct", "gleeok", "location"]);
-  const DEPTHS_CATS = new Set(["lightroot", "yiga_schematic", "schema_stone", "frox", "hinox", "talus", "flux_construct", "gleeok", "location"]);
+  const SKY_CATS = new Set(["outfit_chest", "treasure_chest", "shrine", "hidden_korok", "sages_will", "old_map", "flux_construct", "gleeok", "location"]);
+  const DEPTHS_CATS = new Set(["outfit_chest", "treasure_chest", "lightroot", "yiga_schematic", "schema_stone", "frox", "hinox", "talus", "flux_construct", "gleeok", "location"]);
 
   const CAT_META = {
     shrine:         { label: "Shrines",         color: "#4ce3c6", icon: "shrine.svg",         radius: 6 },
@@ -36,7 +36,24 @@
     flux_construct: { label: "Flux Construct",  color: "#70d6ff", icon: "flux_construct.svg", radius: 6 },
     frox:           { label: "Frox",            color: "#b5838d", icon: "frox.svg",           radius: 5 },
     gleeok:         { label: "Gleeok",          color: "#ff595e", icon: "gleeok.svg",         radius: 6 },
+    outfit_chest:   { label: "Outfit Chests",   color: "#f78fb3", icon: "armor_chest.svg",    radius: 6 },
+    treasure_chest: { label: "Treasure Chests", color: "#ffb347", icon: "treasure_chest.svg", radius: 5 },
   };
+  // Filled only by the optional mod overlay (/api/mods); hidden while no mod is switched on.
+  const MOD_CATS = ["outfit_chest", "treasure_chest"];
+  const MOD_MODES = ["auto", "on", "off"];
+
+  function loadActiveCats() {
+    const saved = JSON.parse(localStorage.getItem("zeldaNotesCats") || "null");
+    const cats = new Set(saved || Object.keys(CAT_META));
+    if (!localStorage.getItem("zeldaNotesModCats")) {
+      // Filters saved before mod chests existed: show the new categories once.
+      MOD_CATS.forEach((c) => cats.add(c));
+      localStorage.setItem("zeldaNotesModCats", "1");
+      if (saved) localStorage.setItem("zeldaNotesCats", JSON.stringify([...cats]));
+    }
+    return cats;
+  }
 
   const VOICE_MEMORY_SAMPLE = [
     { id: "vm_sky_01", name: "Room of Awakening", layer: "sky", x: 395, z: 1624 },
@@ -55,6 +72,10 @@
 
   const state = {
     items: [],
+    stockItems: [],
+    mods: [],
+    modItems: [],
+    modModes: JSON.parse(localStorage.getItem("zeldaNotesModModes") || "{}"),
     itemsById: new Map(),
     notes: [],
     itembox: [],
@@ -72,7 +93,7 @@
     dropNoteMode: false,
     pendingNoteCoords: null,
     search: "",
-    activeCats: new Set(JSON.parse(localStorage.getItem("zeldaNotesCats") || "null") || Object.keys(CAT_META)),
+    activeCats: loadActiveCats(),
     selectedItem: null,
     selectedNote: null,
     navTarget: null,
@@ -111,6 +132,30 @@
       return Boolean(state.overrides[item.id]);
     }
     return state.doneSet.has(item.id);
+  }
+
+  function modDetected(id) {
+    return Boolean((state.serverState?.mods || []).find((m) => m.id === id)?.detected);
+  }
+
+  function modEnabled(id) {
+    const mode = state.modModes[id] || "auto";
+    return mode === "auto" ? modDetected(id) : mode === "on";
+  }
+
+  function rebuildItems() {
+    const on = new Set(state.mods.filter((m) => modEnabled(m.id)).map((m) => m.id));
+    state.items = [...state.stockItems, ...state.modItems.filter((it) => on.has(it.mod))];
+    state.itemsById = new Map(state.items.map((x) => [x.id, x]));
+    if (state.selectedItem && !state.itemsById.has(state.selectedItem.id)) closeDetail();
+    buildFilterDrawer();
+    populateChecklistSelect();
+  }
+
+  // Categories that currently have something to show.
+  function visibleCats() {
+    const present = new Set(state.items.map((it) => it.cat));
+    return Object.keys(CAT_META).filter((c) => !MOD_CATS.includes(c) || present.has(c));
   }
 
   function saveOverrides() {
@@ -227,8 +272,56 @@
 
       if (state.testGps) {
         setPlayerPos({ x, y, z, layer: state.layer, active: true }, true);
+        return;
+      }
+      selectAtPoint(ev.containerPoint, tapReach(ev.originalEvent));
+    });
+    map.on("mousemove", (ev) => {
+      if (window.matchMedia("(hover: hover)").matches) {
+        map.getContainer().style.cursor = itemsNear(ev.containerPoint, TAP_REACH_MOUSE).length ? "pointer" : "";
       }
     });
+    map.on("zoomend", () => {
+      if (markerGrowth() !== drawnGrowth) renderMapMarkers();
+    });
+  }
+
+  // How far (screen px) from a marker's centre a tap may land and still select it.
+  const TAP_REACH_TOUCH = 30;
+  const TAP_REACH_MOUSE = 12;
+  const STACK_PX = 10; // markers this close together count as one pile
+  let drawnItems = [];
+  let drawnGrowth = 0;
+
+  function tapReach(ev) {
+    const touch = ev?.pointerType ? ev.pointerType !== "mouse" : window.matchMedia("(pointer: coarse)").matches;
+    return touch ? TAP_REACH_TOUCH : TAP_REACH_MOUSE;
+  }
+
+  // Dots stay small on the overview and grow once there is room for them.
+  function markerGrowth() {
+    const zoom = map.getZoom();
+    return zoom >= 6 ? 4 : zoom >= 5 ? 2 : zoom >= 4 ? 1 : 0;
+  }
+
+  function itemsNear(point, reach) {
+    return drawnItems
+      .map((item) => ({ item, at: map.latLngToContainerPoint([item.z, item.x]) }))
+      .map((c) => ({ ...c, d: c.at.distanceTo(point) }))
+      .filter((c) => c.d <= reach)
+      .sort((a, b) => a.d - b.d);
+  }
+
+  // Pick the marker closest to the tap; tapping a pile again steps through it.
+  function selectAtPoint(point, reach) {
+    const near = itemsNear(point, reach);
+    if (!near.length) return;
+    const pile = near.filter((c) => c.at.distanceTo(near[0].at) <= STACK_PX).map((c) => c.item);
+    pile.sort((a, b) => a.id.localeCompare(b.id));
+    const current = state.selectedItem ? pile.findIndex((it) => it.id === state.selectedItem.id) : -1;
+    const next = current >= 0 ? (current + 1) % pile.length : pile.indexOf(near[0].item);
+    openItemDetail(pile[next]);
+    if (pile.length > 1) $("detail-cat").textContent += ` • ${next + 1} of ${pile.length}, tap for next`;
   }
 
   function setLayer(layer) {
@@ -259,6 +352,8 @@
   function renderMapMarkers() {
     if (!map || !markerLayerGroup) return;
     markerLayerGroup.clearLayers();
+    drawnItems = [];
+    drawnGrowth = markerGrowth();
     const q = state.search.trim().toLowerCase();
 
     for (const item of state.items) {
@@ -270,22 +365,20 @@
         continue;
       }
 
-      const meta = CAT_META[item.cat] || { color: "#d9b468", radius: 5 };
+      const catMeta = CAT_META[item.cat] || { color: "#d9b468", radius: 5 };
+      const meta = item.color ? { ...catMeta, color: item.color } : catMeta;
       const isSelected = state.selectedItem && state.selectedItem.id === item.id;
       const masked = state.spoilerFree && !done;
       const m = L.circleMarker([item.z, item.x], {
         renderer: canvasRenderer,
-        radius: isSelected ? meta.radius + 3 : masked ? 4 : meta.radius,
+        interactive: false, // taps are matched to the nearest marker in selectAtPoint
+        radius: drawnGrowth + (isSelected ? meta.radius + 3 : masked ? 4 : meta.radius),
         color: isSelected ? "#ffffff" : done ? "#3b4c58" : masked ? "#8ea1b0" : meta.color,
         weight: isSelected ? 2.5 : 1.3,
         fillColor: done ? "#26333d" : masked ? "#354654" : meta.color,
         fillOpacity: done ? 0.32 : masked ? 0.55 : 0.85,
       });
-      m.on("click", (ev) => {
-        if (state.testGps || state.dropNoteMode) return;
-        L.DomEvent.stopPropagation(ev);
-        openItemDetail(item);
-      });
+      drawnItems.push(item);
       markerLayerGroup.addLayer(m);
     }
   }
@@ -299,9 +392,9 @@
       if (q && !n.title.toLowerCase().includes(q) && !n.body.toLowerCase().includes(q)) continue;
       const icon = L.divIcon({
         className: "note-pin",
-        html: `<div style="width:14px;height:14px;transform:rotate(45deg);background:#f2d58b;border:2px solid #0b1116;box-shadow:0 0 8px rgba(242,213,139,0.7)"></div>`,
-        iconSize: [14, 14],
-        iconAnchor: [7, 7],
+        html: `<div style="width:14px;height:14px;margin:13px;transform:rotate(45deg);background:#f2d58b;border:2px solid #0b1116;box-shadow:0 0 8px rgba(242,213,139,0.7)"></div>`,
+        iconSize: [40, 40], // the pin itself is 14px; the rest is touch area
+        iconAnchor: [20, 20],
       });
       const m = L.marker([n.z, n.x], { icon });
       m.on("click", (ev) => {
@@ -313,6 +406,21 @@
     }
   }
 
+  // Story requirement and the rest of the outfit, for mod chests.
+  function modChestText(item) {
+    if (!item.mod) return "";
+    const parts = [];
+    if (item.note) parts.push(`${item.note}.`);
+    const masked = state.spoilerFree && itemDisplayName(item) !== item.name;
+    if (item.set && !masked) {
+      const rest = state.items.filter((o) => o.mod === item.mod && o.set === item.set && o.id !== item.id);
+      if (rest.length) {
+        parts.push(`Same outfit: ${rest.map((o) => `${isDone(o) ? "✓ " : ""}${itemDisplayName(o)} (${o.layer})`).join(", ")}`);
+      }
+    }
+    return parts.join(" ");
+  }
+
   function openItemDetail(item) {
     state.selectedItem = item;
     state.selectedNote = null;
@@ -322,7 +430,9 @@
     $("detail-coords").textContent =
       `${item.layer.toUpperCase()} • X: ${item.x.toFixed(0)}, Y: ${item.y.toFixed(0)}, Z: ${item.z.toFixed(0)}` +
       (item.region ? ` • ${item.region}` : "");
-    $("detail-body").classList.add("hidden");
+    const extra = modChestText(item);
+    $("detail-body").textContent = extra;
+    $("detail-body").classList.toggle("hidden", !extra);
     $("btn-detail-toggle").classList.remove("hidden");
     $("btn-detail-delete").classList.add("hidden");
     $("btn-detail-toggle").textContent = isDone(item) ? "Mark Incomplete" : "Mark Complete";
@@ -531,7 +641,8 @@
     grid.innerHTML = "";
     const counts = {};
     for (const item of state.items) counts[item.cat] = (counts[item.cat] || 0) + 1;
-    for (const [cat, meta] of Object.entries(CAT_META)) {
+    for (const cat of visibleCats()) {
+      const meta = CAT_META[cat];
       const chip = document.createElement("button");
       chip.className = "filter-chip" + (state.activeCats.has(cat) ? " on" : "");
       chip.innerHTML = `
@@ -550,12 +661,41 @@
       });
       grid.appendChild(chip);
     }
+    buildModChips();
     updateFilterBadge();
   }
 
+  function buildModChips() {
+    const wrap = $("mod-chips");
+    $("mod-section").classList.toggle("hidden", !state.mods.length);
+    wrap.innerHTML = "";
+    for (const mod of state.mods) {
+      const mode = state.modModes[mod.id] || "auto";
+      const label = mode === "on" ? "On" : mode === "off" ? "Off" : `Auto: ${modDetected(mod.id) ? "found" : "not found"}`;
+      const chip = document.createElement("button");
+      chip.className = "filter-chip mod-chip" + (modEnabled(mod.id) ? " on" : "");
+      chip.title = "Tap to switch between Auto, On and Off";
+      chip.innerHTML = `
+        <span class="filter-dot" style="background:${mod.color}"></span>
+        <span>${mod.name}</span>
+        <span class="filter-count">${label}</span>
+      `;
+      chip.addEventListener("click", () => {
+        state.modModes[mod.id] = MOD_MODES[(MOD_MODES.indexOf(mode) + 1) % MOD_MODES.length];
+        localStorage.setItem("zeldaNotesModModes", JSON.stringify(state.modModes));
+        rebuildItems();
+        renderPlayData();
+        renderMapMarkers();
+        renderChecklist();
+      });
+      wrap.appendChild(chip);
+    }
+  }
+
   function updateFilterBadge() {
-    const total = Object.keys(CAT_META).length;
-    const n = state.activeCats.size;
+    const cats = visibleCats();
+    const total = cats.length;
+    const n = cats.filter((c) => state.activeCats.has(c)).length;
     $("active-filter-badge").textContent = n === total ? "All" : `${n}/${total}`;
   }
 
@@ -714,7 +854,11 @@
 
     const cb = $("category-bars");
     cb.innerHTML = "";
-    for (const [cat, info] of Object.entries(s.categories || {})) {
+    const barCats = { ...(s.categories || {}) };
+    for (const cat of MOD_CATS) {
+      if (catStats[cat]) barCats[cat] = { label: CAT_META[cat].label, ...catStats[cat] };
+    }
+    for (const [cat, info] of Object.entries(barCats)) {
       const cur = catStats[cat]?.done ?? info.done;
       const tot = catStats[cat]?.total ?? info.total;
       const cpct = tot ? (cur / tot) * 100 : 0;
@@ -993,13 +1137,15 @@
 
   function populateChecklistSelect() {
     const sel = $("checklist-cat");
+    const current = sel.value;
     sel.innerHTML = '<option value="all">All Categories</option>';
-    for (const [cat, meta] of Object.entries(CAT_META)) {
+    for (const cat of visibleCats()) {
       const opt = document.createElement("option");
       opt.value = cat;
-      opt.textContent = meta.label;
+      opt.textContent = CAT_META[cat].label;
       sel.appendChild(opt);
     }
+    if (current && [...sel.options].some((o) => o.value === current)) sel.value = current;
   }
 
   function renderChecklist() {
@@ -1052,10 +1198,18 @@
   }
 
   function applyServerState(s) {
+    const modKey = (s.mods || []).filter((m) => m.detected).map((m) => m.id).join();
+    if (state.actorNamesLoaded && modKey !== state.actorNamesMods) {
+      state.actorNamesLoaded = false; // item names follow the mods found in the save
+      state.actorNameToId.clear();
+      if (state.cheaterMode) ensureActorDatalist();
+    }
+    state.actorNamesMods = modKey;
     state.serverState = s;
     state.lastSaveTs = s.last_sync?.timestamp || null;
     state.doneSet = new Set(s.done_ids || []);
     state.discSet = new Set(s.discovered_ids || []);
+    rebuildItems();
     $("save-status-line").textContent = s.loaded && s.last_sync?.filename
       ? `Synced: ${s.last_sync.filename}`
       : "No save loaded • Tap Sync to pull from Switch 2";
@@ -1616,9 +1770,12 @@
       $("save-status-line").textContent = "Device not paired — generate a 6-digit pairing code on your Mac";
       return;
     }
-    state.items = await itemsResp.json();
-    state.itemsById = new Map(state.items.map((x) => [x.id, x]));
-    buildFilterDrawer();
+    state.stockItems = await itemsResp.json();
+    const overlay = await fetch("/api/mods").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    state.mods = overlay?.mods || [];
+    const modById = new Map(state.mods.map((m) => [m.id, m]));
+    // The mod name takes the region slot, so it shows in details and is searchable.
+    state.modItems = (overlay?.items || []).map((it) => ({ ...it, region: modById.get(it.mod).name, color: modById.get(it.mod).color }));
     applyServerState(await stateResp.json());
     await loadSharingData();
     const onboardEl = $("onboarding-modal");
