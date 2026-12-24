@@ -6,7 +6,7 @@ The Switch 2 component ([`bridge/bridge.c`](../bridge/bridge.c) → `subsdk2`) i
 On launch, `bridge_init()` locates `main` and `sdk` in memory, reads `SD:/kaihen/config/link-notes.ini` (falling back to legacy `zelda-notes.ini` if present), and patches `main`'s Global Offset Table (GOT):
 
 - **`nn::account::EnsureNetworkServiceAccountAvailable`** — returns success immediately so TOTK unlocks its in-game **ZELDA NOTES** menu offline without Nintendo Account sign-in.
-- **`nn::fs::MountSaveData`** — captures the `"save"` mount so the bridge can read `progress.sav` whenever TOTK saves.
+- **`nn::fs::MountSaveData`** — captures the `"save"` mount so the bridge can read `progress.sav` whenever TOTK saves. It checks Save Slot 1 (mount root) and Save Slot 2 (`01/`) and syncs the file whose playtime changed last.
 - **`nn::ro::LoadModule`** — intercepts the moment TOTK dynamically loads `libPorterDll` (Nintendo's Zelda Notes NRO module) and installs the `porter::global::*` hooks.
 
 ## 2. Redirecting `libPorterDll` Over LAN

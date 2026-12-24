@@ -136,7 +136,12 @@ static int g_sock_fd = -1;
 static int g_pair_fd = -1;
 static volatile u32 g_udp_lock;
 static volatile u32 g_sync_busy;
-static u32 g_last_synced_playtime;
+/* Save Slot 1 keeps its files at the mount root, Save Slot 2 under "01/". */
+static const char *const g_save_roots[2] = {":/slot_0", ":/01/slot_0"};
+static u32 g_seen_playtime[2][6]; /* last playtime read from each file */
+static int g_active_root = -1;    /* playthrough and file saved most recently */
+static int g_active_file = -1;
+static u32 g_sync_pending = 1;
 static u64 g_last_sync_scan_tick;
 static u64 g_last_send_tick;
 static u64 g_last_pair_tick;
@@ -949,6 +954,66 @@ static int http_get_binary(const char *path, u8 *out_buf, u32 out_cap) {
     return ret;
 }
 
+/* [save-scan] */
+static void save_file_path(char *path, u32 cap, int root, int file) {
+    u32 pp = 0;
+    pp = append_str(path, pp, cap, g_save_mount);
+    pp = append_str(path, pp, cap, g_save_roots[root]);
+    if (pp + 1u < cap) path[pp++] = (char)('0' + file);
+    pp = append_str(path, pp, cap, "/progress.sav");
+    path[pp] = 0;
+}
+
+/* Playtime from the (hash, value) table, or 0. Mods can grow the table well past 256 KiB. */
+static u32 read_save_playtime(FsFileHandle fh, s64 fsz) {
+    for (s64 off = 0; off < fsz; off += sizeof(g_io_buf)) {
+        const u64 chunk = (u64)((fsz - off) < (s64)sizeof(g_io_buf) ? (fsz - off) : (s64)sizeof(g_io_buf));
+        u64 got = 0;
+        if (g_nn_fs_read(&got, fh, off, g_io_buf, chunk) != 0 || got < 8) return 0;
+        const u32 words = (u32)(got / 4u);
+        const u32 *u = (const u32 *)g_io_buf;
+        for (u32 i = (off == 0) ? (0x28u / 4u) : 0u; i + 1u < words; i += 2u) {
+            if (u[i] == 0xE573F564u) return u[i + 1u];
+            if (u[i] == 0xA3DB7114u) return 0; /* end of table */
+        }
+    }
+    return 0;
+}
+
+/* Find the file TOTK wrote last: the one whose playtime changed since the previous scan.
+ * On the first scan nothing is known yet, so the longest playtime wins. */
+static void scan_save_files(void) {
+    int root_hit = -1, file_hit = -1;
+    u32 best = 0;
+    for (int root = 0; root < 2; root++) {
+        for (int file = 0; file <= 5; file++) {
+            char path[48];
+            save_file_path(path, sizeof(path), root, file);
+            FsFileHandle fh = 0;
+            if (g_nn_fs_open(&fh, path, 1 /* OpenMode_Read */) != 0) continue;
+            s64 fsz = 0;
+            u32 pt = 0;
+            if (g_nn_fs_size(&fsz, fh) == 0 && fsz > 0x1000 && fsz < 16 * 1024 * 1024) {
+                pt = read_save_playtime(fh, fsz);
+            }
+            g_nn_fs_close(fh);
+            if (!pt || pt == g_seen_playtime[root][file]) continue;
+            g_seen_playtime[root][file] = pt;
+            if (pt > best) {
+                best = pt;
+                root_hit = root;
+                file_hit = file;
+            }
+        }
+    }
+    if (root_hit >= 0) {
+        g_active_root = root_hit;
+        g_active_file = file_hit;
+        g_sync_pending = 1;
+    }
+}
+/* [/save-scan] */
+
 static void sync_newest_save_http(void) {
     if (!g_token[0] || !__atomic_load_n(&g_save_mounted, __ATOMIC_ACQUIRE) || !g_save_mount[0]
         || !g_nn_fs_open || !g_nn_fs_size || !g_nn_fs_read || !g_nn_fs_close) return;
@@ -962,70 +1027,20 @@ static void sync_newest_save_http(void) {
     }
     g_last_sync_scan_tick = now;
 
-    int best_slot = -1;
-    u32 best_pt = 0;
-    s64 best_sz = 0;
-
-    for (int slot = 0; slot <= 5; slot++) {
+    scan_save_files();
+    if (g_sync_pending && g_active_root >= 0) {
         char path[48];
-        u32 pp = 0;
-        pp = append_str(path, pp, sizeof(path), g_save_mount);
-        pp = append_str(path, pp, sizeof(path), ":/slot_0");
-        if (pp + 1u < sizeof(path)) path[pp++] = (char)('0' + slot);
-        pp = append_str(path, pp, sizeof(path), "/progress.sav");
-        path[pp] = 0;
+        save_file_path(path, sizeof(path), g_active_root, g_active_file);
         FsFileHandle fh = 0;
-        if (g_nn_fs_open(&fh, path, 1 /* OpenMode_Read */) != 0) continue;
-        s64 fsz = 0;
-        if (g_nn_fs_size(&fsz, fh) == 0 && fsz > 0x1000 && fsz < 16 * 1024 * 1024) {
-            const s64 scan_lim = fsz < 0x40000 ? fsz : 0x40000;
-            u32 slot_pt = 0;
-            for (s64 off = 0; off < scan_lim && !slot_pt; off += sizeof(g_io_buf)) {
-                const u64 chunk = (u64)((scan_lim - off) < (s64)sizeof(g_io_buf)
-                                            ? (scan_lim - off)
-                                            : (s64)sizeof(g_io_buf));
-                u64 got = 0;
-                if (g_nn_fs_read(&got, fh, off, g_io_buf, chunk) != 0 || got < 8) break;
-                const u32 start_w = (off == 0) ? (0x28u / 4u) : 0u;
-                const u32 words = (u32)(got / 4u);
-                const u32 *u = (const u32 *)g_io_buf;
-                int hit_end = 0;
-                for (u32 i = start_w; i + 1u < words; i += 2u) {
-                    if (u[i] == 0xE573F564u) {
-                        slot_pt = u[i + 1u];
-                        break;
-                    }
-                    if (u[i] == 0xA3DB7114u) {
-                        hit_end = 1;
-                        break;
-                    }
-                }
-                if (hit_end) break;
-            }
-            if (slot_pt > best_pt) {
-                best_pt = slot_pt;
-                best_slot = slot;
-                best_sz = fsz;
-            }
-        }
-        g_nn_fs_close(fh);
-    }
-
-    if (best_slot >= 0 && best_pt > 0 && best_pt != g_last_synced_playtime) {
-        char path[48];
-        u32 pp = 0;
-        pp = append_str(path, pp, sizeof(path), g_save_mount);
-        pp = append_str(path, pp, sizeof(path), ":/slot_0");
-        if (pp + 1u < sizeof(path)) path[pp++] = (char)('0' + best_slot);
-        pp = append_str(path, pp, sizeof(path), "/progress.sav");
-        path[pp] = 0;
-        FsFileHandle fh = 0;
+        s64 best_sz = 0;
         if (g_nn_fs_open(&fh, path, 1) == 0) {
-            const int sock = tcp_connect_host(g_http_port);
+            const int sock = (g_nn_fs_size(&best_sz, fh) == 0 && best_sz > 0x1000 && best_sz < 16 * 1024 * 1024)
+                                 ? tcp_connect_host(g_http_port) : -1;
             if (sock >= 0) {
                 char hdr[384];
-                char fname[32] = "live_slot_00_progress.sav";
-                fname[11] = (char)('0' + best_slot);
+                char fname[40] = "live_slot_00_save1_progress.sav";
+                fname[11] = (char)('0' + g_active_file);
+                fname[17] = (char)('1' + g_active_root);
                 u32 hp = 0;
                 hp = append_str(hdr, hp, sizeof(hdr), "POST /api/upload HTTP/1.1\r\nHost: local\r\nX-Bridge-Token: ");
                 hp = append_str(hdr, hp, sizeof(hdr), g_token);
@@ -1051,9 +1066,10 @@ static void sync_newest_save_http(void) {
                     char rbuf[64];
                     const s64 rlen = g_nn_recv(sock, rbuf, sizeof(rbuf) - 1, 0);
                     if (rlen >= 12 && rbuf[9] == '2' && rbuf[10] == '0' && rbuf[11] == '0') {
-                        g_last_synced_playtime = best_pt;
-                        log_x("porter: live save synced slot=", (u64)best_slot);
-                        log_x(" pt=", best_pt);
+                        g_sync_pending = 0;
+                        log_x("porter: live save synced save slot=", (u64)g_active_root + 1u);
+                        log_x(" file=", (u64)g_active_file);
+                        log_x(" pt=", g_seen_playtime[g_active_root][g_active_file]);
                         log_s("\n");
                         flush_log();
                     }
@@ -1943,7 +1959,7 @@ static Result hook_mount_save(const char *name, const void *uid) {
             i++;
         }
         g_save_mount[i] = 0;
-        g_last_synced_playtime = 0;
+        g_sync_pending = 1;
         __atomic_store_n(&g_save_mounted, 1u, __ATOMIC_RELEASE);
         log_s("porter: MountSaveData=");
         log_s(g_save_mount);
