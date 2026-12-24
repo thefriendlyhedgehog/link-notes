@@ -271,6 +271,66 @@ public final class SaveParser {
         return out;
     }
 
+    /** Mod chests that a quest has yet to make appear. */
+    private static JSONArray laterChests(JSONObject overlay, Map<Integer, Integer> table, Set<Long> guids) throws Exception {
+        JSONArray out = new JSONArray();
+        JSONArray chests = overlay == null ? null : overlay.optJSONArray("items");
+        for (int i = 0; chests != null && i < chests.length(); i++) {
+            JSONObject it = chests.getJSONObject(i);
+            JSONObject need = it.optJSONObject("need");
+            if (need == null || guids.contains(parseGuid(it))) continue;
+            Integer now = table.get((int) need.getLong("flag"));
+            JSONArray values = need.getJSONArray("values");
+            boolean there = false;
+            for (int j = 0; j < values.length() && now != null; j++) there |= now == (int) values.getLong(j);
+            if (!there) out.put(it.getString("id"));
+        }
+        return out;
+    }
+
+    private static String stampIcon(int hash) {
+        switch (hash) {
+            case 0xB3005873: return "sword";
+            case 0x9F0D8121: return "pot";
+            case 0x0A8749F6: return "face";
+            case 0x57BD0C79: return "diamond";
+            case 0xC6AA2E79: return "heart";
+            case 0x55511229: return "star";
+            case 0x0AEDDE59: return "chest";
+            case 0x3028107D: return "skull";
+            case 0x51B0BED0: return "leaf";
+            case 0x8093120E: return "crystal";
+            default: return null;
+        }
+    }
+
+    /** Stamps on the in-game map: parallel arrays of icon, position and layer (see save_parser.py). */
+    private static JSONArray mapStamps(byte[] buf, Map<Integer, Integer> table) throws Exception {
+        JSONArray out = new JSONArray();
+        int types = table.getOrDefault(0x14D7F4C4, 0);
+        int pos = table.getOrDefault(0xF24FC2E7, 0);
+        int layers = table.getOrDefault(0xD2025694, 0);
+        for (int off : new int[]{types, pos, layers}) if (off <= 0 || off > buf.length - 4) return out;
+        int count = readU32LE(buf, types);
+        if (count < 0 || count > 1000 || readU32LE(buf, pos) < count || readU32LE(buf, layers) < count) return out;
+        if (types + 4 + count * 4 > buf.length || pos + 4 + count * 8 > buf.length || layers + 4 + count * 4 > buf.length) return out;
+        for (int i = 0; i < count; i++) {
+            String icon = stampIcon(readU32LE(buf, types + 4 + i * 4));
+            int l = readU32LE(buf, layers + 4 + i * 4);
+            String layer = l == 0xB1085C38 ? "sky" : l == 0x24950135 ? "surface" : l == 0xF0235D8D ? "depths" : null;
+            float x = Float.intBitsToFloat(readU32LE(buf, pos + 4 + i * 8));
+            float z = Float.intBitsToFloat(readU32LE(buf, pos + 8 + i * 8));
+            if (icon == null || layer == null || !(Math.abs(x) < 20000) || !(Math.abs(z) < 20000)) continue;
+            JSONObject o = new JSONObject();
+            o.put("icon", icon);
+            o.put("x", round1(x));
+            o.put("z", round1(z));
+            o.put("layer", layer);
+            out.put(o);
+        }
+        return out;
+    }
+
     public static JSONObject emptySummary(JSONArray items, JSONObject overlay) throws Exception {
         Map<String, int[]> cats = new LinkedHashMap<>();
         int korokTotal = 0;
@@ -477,6 +537,8 @@ public final class SaveParser {
         res.put("medals", buildMedals(cats, korokSeeds, korokTotal));
         res.put("mods", evaluateMods(overlay, table, guids, doneIds));
         res.put("done_ids", doneIds);
+        res.put("later_ids", laterChests(overlay, table, guids));
+        res.put("stamps", mapStamps(buf, table));
         res.put("discovered_ids", discIds);
         return res;
     }

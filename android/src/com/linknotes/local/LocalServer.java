@@ -385,6 +385,20 @@ public final class LocalServer {
                 synchronized (lock) { sendJson(out, 200, notes.toString()); }
                 return;
             }
+            if (path.startsWith("/api/notes/") && path.endsWith("/audio")) {
+                String id = sanitizeId(path.substring("/api/notes/".length(), path.length() - "/audio".length()));
+                String ctype = null;
+                synchronized (lock) {
+                    for (int i = 0; i < notes.length(); i++) {
+                        JSONObject n = notes.getJSONObject(i);
+                        if (id.equals(n.optString("id"))) ctype = n.optString("audio", null);
+                    }
+                }
+                File clip = new File(new File(dataDir, "notes_audio"), id);
+                if (ctype != null && clip.isFile()) sendResponse(out, 200, ctype, readFileBytes(clip), null);
+                else sendJson(out, 404, "{\"error\":\"Recording not found\"}");
+                return;
+            }
             if ("/api/itembox".equals(path)) {
                 JSONArray enriched = new JSONArray();
                 synchronized (lock) {
@@ -559,11 +573,32 @@ public final class LocalServer {
             rec.put("id", uuid12());
             rec.put("title", req.optString("title", "Note"));
             rec.put("body", req.optString("body", ""));
+            rec.put("tag", req.optString("tag", "Reminder"));
             rec.put("x", req.optDouble("x", 0.0));
             rec.put("y", req.optDouble("y", 150.0));
             rec.put("z", req.optDouble("z", 0.0));
             rec.put("layer", req.optString("layer", "surface"));
             rec.put("created_at", nowIso());
+            String stamp = req.optString("stamp", "");
+            if (!stamp.isEmpty()) rec.put("stamp", stamp.substring(0, Math.min(64, stamp.length())));
+            String audio = req.optString("audio", "");
+            if (!audio.isEmpty()) {
+                String ctype = req.optString("audio_type", "").split(";")[0].trim().toLowerCase(Locale.US);
+                byte[] clip = new byte[0];
+                try { clip = android.util.Base64.decode(audio, android.util.Base64.DEFAULT); } catch (IllegalArgumentException ignored) {}
+                boolean known = "audio/webm".equals(ctype) || "audio/ogg".equals(ctype) || "audio/mp4".equals(ctype);
+                if (!known || clip.length == 0 || clip.length > 8 * 1024 * 1024) {
+                    sendJson(out, 400, "{\"error\":\"Unsupported voice recording\"}");
+                    return;
+                }
+                File dir = new File(dataDir, "notes_audio");
+                dir.mkdirs();
+                try (java.io.FileOutputStream f = new java.io.FileOutputStream(new File(dir, rec.getString("id")))) {
+                    f.write(clip);
+                }
+                rec.put("audio", ctype);
+                rec.put("audio_ms", Math.max(0, req.optInt("audio_ms", 0)));
+            }
             synchronized (lock) {
                 notes = prepend(notes, rec);
                 writeJsonArrayFile(new File(dataDir, "notes.json"), notes);
@@ -735,6 +770,7 @@ public final class LocalServer {
                 notes = removeById(notes, id);
                 writeJsonArrayFile(new File(dataDir, "notes.json"), notes);
             }
+            new File(new File(dataDir, "notes_audio"), sanitizeId(id)).delete();
             sendJson(out, 200, "{\"ok\":true}");
             return;
         }

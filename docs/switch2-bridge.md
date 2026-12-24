@@ -37,5 +37,5 @@ The bridge also feeds the on-console overlay in [`overlay/`](../overlay/README.m
 The mod flags come from `server/data/mods.json` at build time, so rebuild the bridge when that file's `flags` change.
 
 ## 5. Build Variants
-- **`subsdk2-release`** (`-DS2_DEBUG_LOG=0`) — silent release build recommended for normal play.
-- **`subsdk2`** (`-DS2_DEBUG_LOG=1`) — writes diagnostic logs to `SD:/kaihen/link-notes-bridge.log`.
+- **`subsdk2`** (`-DS2_DEBUG_LOG=0`) — silent build for normal play.
+- **`subsdk2-debug`** (`-DS2_DEBUG_LOG=1`) — for troubleshooting only: rename it to `subsdk2` on the SD card and it writes diagnostic logs to `SD:/kaihen/link-notes-bridge.log`.

@@ -81,6 +81,7 @@
                   <path d="M32 22c-3.5 5-6 8.2-6 11.4a6 6 0 0 0 12 0C38 30.2 35.5 27 32 22z" fill="#fff1b0" stroke="#c89e46" stroke-width="1.2"/>
                 </svg>
               </span>
+              <span class="tile-badge">Soon</span>
               <span class="tile-label">Voice Memories</span>
             </button>
             <button class="launcher-tile tile-item" data-go-tab="sharing">
@@ -252,6 +253,11 @@
               <option value="Reminder">Reminder</option>
             </select>
             <textarea id="note-body" rows="2" placeholder="Optional details..."></textarea>
+            <div class="voice-row">
+              <button type="button" class="btn-secondary voice-btn" id="btn-voice-note"></button>
+              <button type="button" class="btn-secondary voice-btn hidden" id="btn-voice-preview" title="Play recording"></button>
+              <button type="button" class="btn-secondary voice-btn hidden" id="btn-voice-discard">Remove</button>
+            </div>
           </div>
           <div class="detail-actions">
             <button class="btn-primary" id="btn-save-note">Save Map Note</button>
@@ -270,9 +276,12 @@
           </div>
           <div class="detail-coords" id="detail-coords">Surface • X: 0, Y: 0, Z: 0</div>
           <div class="detail-body hidden" id="detail-body"></div>
+          <div class="voice-row" id="detail-voice"></div>
           <div class="detail-actions">
             <button class="btn-primary" id="btn-detail-navigate">Navigate Here</button>
+            <button class="btn-secondary hidden" id="btn-detail-way">Go to Entrance</button>
             <button class="btn-secondary" id="btn-detail-toggle">Mark Complete</button>
+            <button class="btn-secondary hidden" id="btn-detail-note">Add Details</button>
             <button class="btn-danger hidden" id="btn-detail-delete">Delete</button>
           </div>
         </div>
@@ -292,7 +301,7 @@
               <h3>Personal Hyrule Notes</h3>
               <p class="muted">
                 Tap <strong>+ Note Pin</strong> on the map to pin farming spots, weapon respawns,
-                or reminders anywhere in Sky, Surface, or Depths.
+                or reminders anywhere in Sky, Surface, or Depths. Stamps you put on the map in the game show up here after you save.
               </p>
             </div>
             <div id="notes-list" class="checklist-list"></div>
@@ -360,6 +369,11 @@
 
           <h3 class="section-title">Voice Memories &amp; Lore Spots</h3>
           <div id="voice-memories-card" class="sync-card">
+            <div class="soon-note">
+              <strong>Not finished yet</strong>
+              Voice Memories don't play in Link Notes yet: the recordings aren't included, and the places below are only a sample, not the full list.
+              Your own voice notes do work. Add them in Map Notes.
+            </div>
             <p class="muted" id="voice-memory-status">
               Quick tracker for Switch 2 Edition Voice Memories across Sky, Surface, and Depths.
               Live triggers from the in-game bridge highlight here when activated.
@@ -512,8 +526,8 @@ port=8766</pre>
         <div style="text-align:left;font-size:13px;line-height:1.55;color:var(--text);background:rgba(0,0,0,0.22);border:1px solid var(--border-soft);border-radius:12px;padding:12px 14px;">
           <div style="margin-bottom:8px;padding:8px 10px;border-radius:8px;background:rgba(240,110,110,0.14);border:1px solid rgba(240,110,110,0.5);font-size:12px;line-height:1.45;">
             <strong style="color:#ff8a8a;">⚠ IMPORTANT — 90DNS REQUIRED:</strong><br/>
-            Make sure <strong>90DNS</strong> (or Nintendo server blocking) is properly enabled on your Wi-Fi <em>before</em> connecting. Without it, a firmware <strong>supernag</strong> will cause you to lose access to your Kaihen entry method.
-            <a href="https://nh-server.github.io/switch-guide/extras/blocking_nintendo/" target="_blank" rel="noopener" style="color:var(--gold-bright);text-decoration:underline;display:inline-block;margin-top:4px;">More info on 90DNS &amp; blocking Nintendo →</a>
+            Make sure <strong>90DNS</strong> (or Nintendo server blocking) is properly enabled on your Wi-Fi <em>before</em> connecting. If your console reaches Nintendo, they can block the entry-point games and you lose Kaihen.
+            <a href="https://switch2.cfw.guide/disconnecting-from-internet/" target="_blank" rel="noopener" style="color:var(--gold-bright);text-decoration:underline;display:inline-block;margin-top:4px;">How to keep your Switch 2 off Nintendo's servers →</a>
           </div>
           <div style="margin-bottom:6px;"><strong style="color:var(--gold-bright);">1.</strong> Connect your Switch 2 (with <strong>90DNS enabled</strong>) and phone to the <strong>same Wi-Fi</strong>.</div>
           <div style="margin-bottom:6px;"><strong style="color:var(--gold-bright);">2.</strong> Tap <strong>Start Pairing</strong> below (opens a 60-second window).</div>
@@ -532,7 +546,7 @@ port=8766</pre>
       <div class="photo-modal-card" style="text-align:left;gap:10px;">
         <h3 style="margin:0;color:var(--gold-bright);">Sync &amp; Bridge Guide</h3>
         <div style="font-size:13px;line-height:1.5;color:var(--text);">
-          <p style="margin:6px 0;padding:8px 10px;border-radius:8px;background:rgba(240,110,110,0.14);border:1px solid rgba(240,110,110,0.45);font-size:12px;"><strong style="color:#ff8a8a;">⚠ 90DNS Warning:</strong> Always verify <strong>90DNS</strong> is active on your Switch 2 Wi-Fi before going online — without it, the supernag will block your Kaihen entry method. <a href="https://nh-server.github.io/switch-guide/extras/blocking_nintendo/" target="_blank" rel="noopener" style="color:var(--gold-bright);text-decoration:underline;">More info →</a></p>
+          <p style="margin:6px 0;padding:8px 10px;border-radius:8px;background:rgba(240,110,110,0.14);border:1px solid rgba(240,110,110,0.45);font-size:12px;"><strong style="color:#ff8a8a;">⚠ 90DNS Warning:</strong> Always verify <strong>90DNS</strong> is active on your Switch 2 Wi-Fi before going online — if your console reaches Nintendo, they can block the entry-point games and you lose Kaihen. <a href="https://switch2.cfw.guide/disconnecting-from-internet/" target="_blank" rel="noopener" style="color:var(--gold-bright);text-decoration:underline;">More info →</a></p>
           <p style="margin:6px 0;"><strong>1. First-Time Pairing (Zero-Config):</strong> Tap <em>Pair Switch 2 (Zero-Config)</em> to open a 60-second window, then launch TOTK on Switch 2 (same Wi-Fi). The bridge automatically saves <code>/kaihen/config/link-notes.ini</code> to your SD card and connects — no manual IP editing.</p>
           <p style="margin:6px 0;"><strong>2. Automatic IP Recovery:</strong> If your phone's Wi-Fi IP changes later, TOTK automatically rediscovers your phone using its saved 256-bit token.</p>
           <p style="margin:6px 0;"><strong>3. Live Save Sync:</strong> Whenever TOTK saves, your latest <code>progress.sav</code> syncs automatically over LAN to update completion %, medals, and map markers.</p>
@@ -559,23 +573,23 @@ port=8766</pre>
     <!-- Bottom Navigation Bar -->
     <nav class="bottom-nav five-tabs" aria-label="Primary Tabs">
       <button class="tab-btn active" data-tab="home">
-        <span class="tab-ico">⊞</span>
+        <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="t" d="M4 11L12 4L20 11V19.5A1.5 1.5 0 0 1 18.5 21H5.5A1.5 1.5 0 0 1 4 19.5Z"/><path d="M2.6 12.2L12 3.6L21.4 12.2"/><path fill="currentColor" stroke="none" d="M12 11.2L14.8 15L12 18.8L9.2 15Z"/></svg></span>
         <span>Home</span>
       </button>
       <button class="tab-btn" data-tab="nav">
-        <span class="tab-ico">🧭</span>
+        <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="t" cx="12" cy="12" r="9.2"/><path fill="currentColor" stroke="none" d="M16.8 7.2L13.8 13.8L7.2 16.8L10.2 10.2Z"/><path d="M12 2.8V4.6M12 19.4V21.2M2.8 12H4.6M19.4 12H21.2"/></svg></span>
         <span>Map</span>
       </button>
       <button class="tab-btn" data-tab="notes">
-        <span class="tab-ico">📝</span>
+        <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="t" d="M12 2.8A7.2 7.2 0 0 1 19.2 10C19.2 15.2 12 21.4 12 21.4S4.8 15.2 4.8 10A7.2 7.2 0 0 1 12 2.8Z"/><path fill="currentColor" stroke="none" d="M12 6.2L15.2 10L12 13.8L8.8 10Z"/></svg></span>
         <span>Notes</span>
       </button>
       <button class="tab-btn" data-tab="data">
-        <span class="tab-ico">🏅</span>
+        <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.4 2.8L10.8 8.2M15.6 2.8L13.2 8.2"/><circle class="t" cx="12" cy="14.6" r="6.6"/><path fill="currentColor" stroke="none" d="M12 10.6L13.1 13.5L16 14.6L13.1 15.7L12 18.6L10.9 15.7L8 14.6L10.9 13.5Z"/></svg></span>
         <span>Play Data</span>
       </button>
       <button class="tab-btn" data-tab="sharing">
-        <span class="tab-ico">📦</span>
+        <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="t" d="M3.6 13H20.4V19.4A1.6 1.6 0 0 1 18.8 21H5.2A1.6 1.6 0 0 1 3.6 19.4Z"/><path d="M9 16.6H15"/><path d="M8.4 10V4.4M5.8 6.6L8.4 3.6L11 6.6M15.6 3.6V9.4M13 7.2L15.6 10.2L18.2 7.2"/></svg></span>
         <span>Sharing</span>
       </button>
     </nav>
