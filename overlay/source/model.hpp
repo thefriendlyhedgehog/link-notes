@@ -17,11 +17,14 @@ class Model {
 public:
     chests::Table table;
     chests::State state;
-    std::vector<uint16_t> open; // unopened chests from installed mods
+    std::vector<uint16_t> open;        // unopened chests from installed mods
     chests::Vec3 pos, front;
     chests::Guide guide;
     int layer = LnLayer_Surface;
     bool haveTable = false, haveState = false, live = false;
+    std::vector<uint16_t> later;       // the ones a quest has yet to make appear
+    int justOpened = -1;
+    u64 justOpenedAt = 0; // ms
 
     void init() {
         haveTable = table.load(chests_bin, chests_bin_size);
@@ -63,10 +66,12 @@ public:
     // Called every frame; the state file is only looked at every 2 seconds.
     void poll() {
         const u64 now = armTicksToNs(armGetSystemTick()) / 1000000ULL;
-        LnPosPacket p;
+        union { LnPosPacket p; LnLivePacket l; } in;
+        const LnPosPacket &p = in.p;
         for (int i = 0; m_fd >= 0 && i < 64; i++) {
-            const ssize_t n = recv(m_fd, &p, sizeof(p), 0);
+            const ssize_t n = recv(m_fd, &in, sizeof(in), 0);
             if (n < 0) break;
+            if (n == sizeof(in.l) && haveState) takeLive(in.l, now);
             if (n != sizeof(p) || p.magic != LN_POS_MAGIC) continue;
             const chests::Vec3 v{chests::asFloat(p.pos[0]), chests::asFloat(p.pos[1]), chests::asFloat(p.pos[2])};
             if (!(std::fabs(v.x) < 20000.f && std::fabs(v.y) < 20000.f && std::fabs(v.z) < 20000.f)) continue;
@@ -94,6 +99,23 @@ public:
     }
 
 private:
+    void refresh() {
+        open = chests::unopened(table, state);
+        later = chests::unopened(table, state, true);
+    }
+
+    void takeLive(const LnLivePacket &l, u64 now) {
+        std::vector<uint16_t> fresh;
+        if (!state.apply(table, l, fresh)) return;
+        // One at a time is Link opening a chest; the first report after a save can bring several.
+        if (m_haveLive && fresh.size() == 1) {
+            justOpened = fresh[0];
+            justOpenedAt = now;
+        }
+        m_haveLive = true;
+        refresh();
+    }
+
     void readState() {
         FILE *f = std::fopen("sdmc:" LN_STATE_PATH, "rb");
         if (!f) return;
@@ -112,8 +134,9 @@ private:
         std::memcpy(&h, buf.data(), sizeof(h));
         if (haveState && h.checksum == state.head.checksum) return;
         if (!state.load(buf.data(), n)) return; // half written: keep the old one, try again later
+        m_haveLive = false;
         haveState = true;
-        open = chests::unopened(table, state);
+        refresh();
         if (!m_lastPos && h.has_pos) {
             pos = {chests::asFloat(h.pos[0]), chests::asFloat(h.pos[1]), chests::asFloat(h.pos[2])};
             layer = chests::layerAt(pos.y);
@@ -122,6 +145,7 @@ private:
 
     Result m_socketRc = -1;
     int m_fd = -1;
+    bool m_haveLive = false;
     u64 m_lastPos = 0, m_lastState = 0;
 };
 

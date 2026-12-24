@@ -10,7 +10,7 @@ include $(TOPDIR)/lib/libultrahand/ultrahand_rules.mk
 
 APP_TITLE   := Nearest Chests
 APP_AUTHOR  := Link Notes
-APP_VERSION := 0.2.0
+APP_VERSION := 0.4.4
 TARGET      := nearest-chests
 BUILD       := build
 SOURCES     := source

@@ -9,9 +9,14 @@
 /* Rewritten after each game save. The header goes in last, so a partial file fails the checksum. */
 #define LN_STATE_PATH    "/kaihen/config/link-notes-state.bin"
 #define LN_STATE_MAGIC   0x54534e4cu /* "LNST" */
-#define LN_STATE_VERSION 1u
+#define LN_STATE_VERSION 2u
 #define LN_MAX_FLAGS     64u
 #define LN_MAX_GUIDS     65536u
+#define LN_MAX_NEEDS     8u
+#define LN_MAX_CHESTS    1024u
+
+/* About once a second, same port: the game's flags right now. Needs no save. */
+#define LN_LIVE_MAGIC 0x564c4e4cu /* "LNLV" */
 
 enum { LnLayer_Surface = 0, LnLayer_Sky = 1, LnLayer_Depths = 2 };
 
@@ -22,6 +27,15 @@ typedef struct {
     unsigned int front[3]; /* float bits */
     unsigned int layer;    /* LnLayer_* */
 } LnPosPacket;
+
+typedef struct {
+    unsigned int magic;
+    unsigned int table_id;               /* both sides must be built from the same chest list */
+    unsigned int progress[LN_MAX_NEEDS]; /* current value of each quest flag chests wait for */
+    unsigned int opened[LN_MAX_CHESTS / 32u];
+} LnLivePacket;
+
+typedef struct { unsigned int flag, value; } LnProgress;
 
 /* Followed by guid_count unsigned 64-bit actor hashes. */
 typedef struct {
@@ -36,6 +50,7 @@ typedef struct {
     unsigned int guid_count;
     unsigned int checksum; /* FNV-1a over the GUID words, then the header words with checksum = 0 */
     unsigned int flags[LN_MAX_FLAGS]; /* mod flags found in the save */
+    LnProgress progress[LN_MAX_NEEDS]; /* quest flags chests wait for, 0 = not in the save */
 } LnStateHeader;
 
 #define LN_FNV_START 0x811c9dc5u

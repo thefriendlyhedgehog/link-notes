@@ -15,13 +15,21 @@ import struct
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parents[2] / "server" / "data"
+CAVES = Path(__file__).resolve().parents[1] / "caves.json"  # the space inside caves, in quarter metres
 LAYERS = {"surface": 0, "sky": 1, "depths": 2}
 STOCK_CATS = ("old_map", "sages_will")
 MAX_FLAGS = 64
+MAX_NEEDS = 8       # LN_MAX_NEEDS
+MAX_CHESTS = 1024   # LN_MAX_CHESTS
 
-HEADER = struct.Struct("<4sHHHHI")       # magic, chests, mods, flags, 0, string bytes
-CHEST = struct.Struct("<Q3fIIBBBB")      # guid, x, y, z, name, note, mod, layer, added, 0
+HEADER = struct.Struct("<4sHHHHIHH")     # magic, chests, mods, flags, needs, string bytes, boxes, 0
+CHEST = struct.Struct("<Q3fIIBBBBI6fHH")   # guid, x, y, z, name, note, mod, layer, added, need (1 = first),
+                                         # cave or temple name, two entrances (all 0 = none),
+                                         # first box and number of boxes that fill its cave
+BOX = struct.Struct("<6h")               # x, y, z from and to, in quarter metres
 MOD = struct.Struct("<IHH")              # name, first flag, flag count
+NEED_VALUES = 7
+NEED = struct.Struct(f"<{1 + NEED_VALUES}I")  # quest flag, values that let the chest appear
 
 
 def load(data: Path = DATA) -> tuple[list[dict], list[dict]]:
@@ -48,6 +56,41 @@ def all_flags(mods: list[dict]) -> list[int]:
     return flags
 
 
+def all_needs(chests: list[dict]) -> list[tuple[int, ...]]:
+    """What some chests wait for: (quest flag, values..., 0...)."""
+    out: list[tuple[int, ...]] = []
+    for c in chests:
+        if n := need_row(c):
+            if n not in out:
+                out.append(n)
+    if len(out) > MAX_NEEDS or len(chests) > MAX_CHESTS:
+        raise SystemExit("more chests or quest flags than the bridge can report")
+    return out
+
+
+def need_row(c: dict) -> tuple[int, ...] | None:
+    if not c.get("need"):
+        return None
+    values = c["need"]["values"]
+    if not 0 < len(values) <= NEED_VALUES:
+        raise SystemExit(f"{c['id']}: 1 to {NEED_VALUES} quest values fit")
+    return (c["need"]["flag"], *values, *[0] * (NEED_VALUES - len(values)))
+
+
+def entrances(c: dict) -> list[float]:
+    doors = [v for door in (c.get("way") or {}).get("in", [])[:2] for v in door]
+    return doors + [0.0] * (6 - len(doors))
+
+
+def table_id(chests: list[dict]) -> int:
+    """Same as chests::Table::id: FNV-1a over the GUID words, then the quest flags."""
+    words = [w for c in chests for w in (int(c["guid"]) & 0xFFFFFFFF, int(c["guid"]) >> 32)]
+    h = 0x811C9DC5
+    for w in words + [n[0] for n in all_needs(chests)]:
+        h = (h ^ w) * 0x01000193 & 0xFFFFFFFF
+    return h
+
+
 def pack(mods: list[dict], chests: list[dict]) -> bytes:
     strings = bytearray(b"\0")
     seen = {"": 0}
@@ -58,23 +101,36 @@ def pack(mods: list[dict], chests: list[dict]) -> bytes:
             strings.extend(s.encode("utf-8") + b"\0")
         return seen[s]
 
+    needs = all_needs(chests)
+    boxes: list[list[int]] = []
+    inside = {"": (0, 0)}
+    for name, rows in json.loads(CAVES.read_text(encoding="utf-8")).items():
+        inside[name] = (len(boxes), len(rows))
+        boxes += rows
     chest_rows = b"".join(
         CHEST.pack(int(c["guid"]), c["x"], c["y"], c["z"], text(c["name"]), text(c.get("note", "")),
-                   c["mod"], LAYERS[c["layer"]], 1 if c.get("added") else 0, 0)
+                   c["mod"], LAYERS[c["layer"]], 1 if c.get("added") else 0,
+                   needs.index(need_row(c)) + 1 if c.get("need") else 0,
+                   text((c.get("way") or {}).get("name", "")), *entrances(c),
+                   *inside.get((c.get("way") or {}).get("name", ""), (0, 0)))
         for c in chests)
     mod_rows, first = b"", 0
     for m in mods:
         mod_rows += MOD.pack(text(m["name"]), first, len(m["flags"]))
         first += len(m["flags"])
     flags = all_flags(mods)
-    head = HEADER.pack(b"LNCH", len(chests), len(mods), len(flags), 0, len(strings))
-    return head + chest_rows + mod_rows + struct.pack(f"<{len(flags)}I", *flags) + bytes(strings)
+    head = HEADER.pack(b"LNCH", len(chests), len(mods), len(flags), len(needs), len(strings), len(boxes), 0)
+    return head + chest_rows + mod_rows + struct.pack(f"<{len(flags)}I", *flags) + b"".join(NEED.pack(*n) for n in needs) + b"".join(BOX.pack(*b) for b in boxes) + bytes(strings)
 
 
-def flags_header(mods: list[dict]) -> str:
+def flags_header(mods: list[dict], chests: list[dict]) -> str:
     rows = "\n".join(f"    {f}u," for f in all_flags(mods))
     return ("/* Generated from server/data/mods.json by overlay/tools/build_chests.py. */\n"
-            f"static const u32 k_mod_flags[] = {{\n{rows}\n}};\n")
+            f"static const u32 k_mod_flags[] = {{\n{rows}\n}};\n"
+            f"/* Same order as the overlay's chest table. */\n"
+            f"#define LN_TABLE_ID {table_id(chests)}u\n"
+            "static const u32 k_need_flags[] = {" + ", ".join(f"{n[0]}u" for n in all_needs(chests)) + "};\n"
+            "static const u64 k_chest_guids[] = {\n" + "\n".join(f"    {c['guid']}ull," for c in chests) + "\n};\n")
 
 
 def main() -> None:
@@ -83,7 +139,7 @@ def main() -> None:
     ap.add_argument("--flags-h", type=Path)
     args = ap.parse_args()
     mods, chests = load()
-    for path, body in ((args.bin, pack(mods, chests)), (args.flags_h, flags_header(mods).encode())):
+    for path, body in ((args.bin, pack(mods, chests)), (args.flags_h, flags_header(mods, chests).encode())):
         if path:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(body)

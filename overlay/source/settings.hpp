@@ -2,29 +2,53 @@
 #pragma once
 #include <tesla.hpp>
 
+#include "arrow.hpp"
+
 struct Settings {
     enum Corner { TopRight, BottomRight, TopLeft, BottomLeft, CornerCount };
     static constexpr const char *CornerName[CornerCount] = {"Top right", "Bottom right", "Top left", "Bottom left"};
 
+    // The first color is the one that goes with the arrow's style.
+    struct Color { const char *name; u8 r, g, b; };
+    static constexpr Color Colors[] = {
+        {"Match style", 0, 0, 0}, {"Gold", 0xF, 0xD, 0x4}, {"Zonai green", 0x9, 0xF, 0xA}, {"Sheikah blue", 0x4, 0xD, 0xF},
+        {"Orange", 0xF, 0x9, 0x3}, {"Red", 0xF, 0x5, 0x5}, {"Pink", 0xF, 0x8, 0xC}, {"Purple", 0xB, 0x8, 0xF}, {"White", 0xF, 0xF, 0xF},
+    };
+    static constexpr int ColorCount = sizeof(Colors) / sizeof(Colors[0]);
+
     bool onlyLayer = true;  // leave out chests on other layers
     bool turnArrow = true;  // arrow is relative to where Link looks, else north is up
     int corner = TopRight;
+    int style = arrow::Link;
+    int color = 0;
+
+    tsl::Color arrowColor() const {
+        const Color &c = Colors[color ? color : 1 + style]; // gold, green and blue are in the order of the styles
+        return {c.r, c.g, c.b, 0xF};
+    }
 
     void load() {
         onlyLayer = get("only_layer") != "0";
         turnArrow = get("turn_arrow") != "0";
-        const std::string c = get("corner");
-        corner = c.size() == 1 && c[0] >= '0' && c[0] < '0' + CornerCount ? c[0] - '0' : int(TopRight);
+        corner = number("corner", CornerCount);
+        style = number("arrow_style", arrow::StyleCount);
+        color = number("arrow_color", ColorCount);
     }
     void save() const {
         set("only_layer", onlyLayer ? "1" : "0");
         set("turn_arrow", turnArrow ? "1" : "0");
         set("corner", std::to_string(corner));
+        set("arrow_style", std::to_string(style));
+        set("arrow_color", std::to_string(color));
     }
 
 private:
     static constexpr const char *File = "sdmc:/config/nearest-chests/config.ini";
     static constexpr const char *Section = "nearest-chests";
+    static int number(const char *key, int count) { // 0 when missing or out of range
+        const std::string c = get(key);
+        return c.size() == 1 && c[0] >= '0' && c[0] < '0' + count ? c[0] - '0' : 0;
+    }
     static std::string get(const char *key) { return ult::parseValueFromIniSection(File, Section, key); }
     static void set(const char *key, const std::string &value) { ult::setIniFileValue(File, Section, key, value); }
 };

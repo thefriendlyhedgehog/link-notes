@@ -26,6 +26,8 @@ server/data/autobuilds.json
 server/data/autobuilds/
 server/data/itembox.json
 server/data/live_flags.json
+server/data/notes.json
+server/data/notes_audio/
 server/data/photos.json
 server/data/photos/
 server/saves/
