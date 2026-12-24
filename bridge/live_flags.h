@@ -43,14 +43,18 @@ static int ln_read_opened(u64 mgr, const u64 *guids, u32 count, u32 *opened, u32
     if (!is_readable(at, sizeof(LnKeyedFlag)) || !is_readable(at + (n - 1u) * sizeof(LnKeyedFlag), sizeof(LnKeyedFlag))) return 0;
     const volatile LnKeyedFlag *list = (const volatile LnKeyedFlag *)(uintptr_t)at;
     for (u32 i = 0; i < (count + 31u) / 32u; i++) opened[i] = 0;
-    for (u32 i = 0; i < count; i++) {
-        u32 lo = 0, hi = n;
+    static u32 place[LN_MAX_CHESTS]; /* where each chest was last time; it rarely moves */
+    for (u32 i = 0; i < count && i < LN_MAX_CHESTS; i++) {
+        u32 lo = place[i], hi = n;
+        if (lo < n && list[lo].key == guids[i]) hi = lo;
+        else lo = 0;
         while (lo < hi) {
             const u32 mid = lo + (hi - lo) / 2u;
             if (list[mid].key < guids[i]) lo = mid + 1u;
             else hi = mid;
         }
         if (lo == n || list[lo].key != guids[i]) continue;
+        place[i] = lo;
         ++*found;
         if (list[lo].value & 1u) opened[i / 32u] |= 1u << (i % 32u);
     }

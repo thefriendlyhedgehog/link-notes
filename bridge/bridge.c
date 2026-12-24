@@ -16,6 +16,7 @@
 #include "overlay_link.h"
 
 typedef int s32;
+typedef short s16;
 
 #ifndef S2_DEBUG_LOG
 #define S2_DEBUG_LOG 1
@@ -77,6 +78,10 @@ typedef s64    (*FnSend)(int, const void *, u64, int);
 typedef s64    (*FnRecv)(int, void *, u64, int);
 typedef int    (*FnClose)(int);
 typedef int    (*FnBind)(int, const void *, u32);
+typedef int    (*FnFcntl)(int, int, ...);
+typedef int    (*FnGetSockOpt)(int, int, int, void *, u32 *);
+typedef struct { int fd; s16 events, revents; } PollFd;
+typedef int    (*FnPoll)(PollFd *, u64, int);
 typedef u64    FsFileHandle;
 typedef Result (*FnFsOpen)(FsFileHandle *, const char *, int);
 typedef Result (*FnFsSize)(s64 *, FsFileHandle);
@@ -165,6 +170,9 @@ static FnSend         g_nn_send;
 static FnRecv         g_nn_recv;
 static FnClose        g_nn_close;
 static FnBind         g_nn_bind;
+static FnFcntl        g_nn_fcntl;
+static FnPoll         g_nn_poll;
+static FnGetSockOpt   g_nn_getsockopt;
 static FnFsOpen       g_nn_fs_open;
 static FnFsSize       g_nn_fs_size;
 static FnFsRead       g_nn_fs_read;
@@ -202,6 +210,8 @@ static u64 g_last_sync_scan_tick;
 static u64 g_last_send_tick;
 static u64 g_last_pair_tick;
 static u32 g_http_fail_streak;
+static u64 g_http_fail_tick;     /* last failed connection */
+static u64 g_last_overlay_tick;
 static u64 g_tick_freq;
 static u32 g_send_count;
 
@@ -257,7 +267,11 @@ static int str_eq(const char *a, const char *b) {
 }
 
 static inline void spin_lock(volatile u32 *l) {
-    while (__atomic_exchange_n(l, 1u, __ATOMIC_ACQUIRE)) {}
+    /* Sleep instead of only spinning: a thread of lower priority may hold the lock, and on
+     * the same core it does not get to run while this one keeps going. */
+    for (u32 tries = 0; __atomic_exchange_n(l, 1u, __ATOMIC_ACQUIRE); tries++) {
+        if (tries > 32u) svc_sleep_thread(100000); /* 0.1 ms */
+    }
 }
 
 static inline void spin_unlock(volatile u32 *l) {
@@ -402,6 +416,9 @@ static int find_modules(void) {
             g_nn_recv = (FnRecv)find_export_in(i, "nnsocketRecv");
             g_nn_close = (FnClose)find_export_in(i, "nnsocketClose");
             g_nn_bind = (FnBind)find_export_in(i, "nnsocketBind");
+            g_nn_fcntl = (FnFcntl)find_export_in(i, "nnsocketFcntl");
+            g_nn_poll = (FnPoll)find_export_in(i, "nnsocketPoll");
+            g_nn_getsockopt = (FnGetSockOpt)find_export_in(i, "nnsocketGetSockOpt");
             g_nn_fs_open = (FnFsOpen)find_export_in(i, "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci");
             g_nn_fs_size = (FnFsSize)find_export_in(i, "_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE");
             g_nn_fs_read = (FnFsRead)find_export_in(i, "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm");
@@ -847,6 +864,28 @@ static void send_udp_packet(const char *msg, u32 len) {
     spin_unlock(&g_udp_lock);
 }
 
+/* [net] */
+/* connect() with a time limit. On its own it can wait more than a minute for a phone that is
+ * not there, and the game waits with it. Returns 0 when connected. */
+static int connect_in_time(int fd, const SockAddrIn *addr) {
+    enum { SetFl = 4, NonBlock = 0x800, PollOut = 4, SolSocket = 0xffff, SoError = 0x1007, SoSndTimeo = 0x1005,
+           SoRcvTimeo = 0x1006, ConnectMs = 1500 };
+    if (g_nn_setsockopt) {
+        const s64 snd[2] = {3, 0}, rcv[2] = {5, 0}; /* seconds, microseconds */
+        g_nn_setsockopt(fd, SolSocket, SoSndTimeo, snd, sizeof(snd));
+        g_nn_setsockopt(fd, SolSocket, SoRcvTimeo, rcv, sizeof(rcv));
+    }
+    if (!g_nn_fcntl || !g_nn_poll || !g_nn_getsockopt || g_nn_fcntl(fd, SetFl, NonBlock) < 0)
+        return g_nn_connect(fd, addr, sizeof(*addr));
+    if (g_nn_connect(fd, addr, sizeof(*addr)) != 0) {
+        PollFd p = {fd, PollOut, 0};
+        int err = -1;
+        u32 len = sizeof(err);
+        if (g_nn_poll(&p, 1, ConnectMs) != 1 || g_nn_getsockopt(fd, SolSocket, SoError, &err, &len) != 0 || err) return -1;
+    }
+    return g_nn_fcntl(fd, SetFl, 0) < 0 ? -1 : 0;
+}
+
 static int tcp_connect_host(u16 port) {
     if (!g_nn_socket || !g_nn_connect || !g_nn_send || !g_nn_close) return -1;
     spin_lock(&g_udp_lock);
@@ -863,9 +902,14 @@ static int tcp_connect_host(u16 port) {
     addr.sin_family = 2;
     addr.sin_port = (u16)((port >> 8) | (port << 8));
     addr.sin_addr = __builtin_bswap32(g_host_ip_be);
-    if (g_nn_connect(fd, &addr, sizeof(addr)) != 0) {
+    if (connect_in_time(fd, &addr) != 0) {
         g_nn_close(fd);
         g_http_fail_streak++;
+        g_http_fail_tick = read_cntvct();
+        if (g_http_fail_streak == 1u) {
+            log_s("porter: phone not reachable\n");
+            flush_log();
+        }
         return -1;
     }
     g_http_fail_streak = 0;
@@ -947,6 +991,8 @@ static int http_request_simple(const char *method, const char *path,
     spin_unlock(&g_http_lock);
     return ret;
 }
+
+/* [/net] */
 
 static int http_get_binary(const char *path, u8 *out_buf, u32 out_cap) {
     if (!g_token[0] || !g_nn_recv || !out_buf || !out_cap) return -1;
@@ -1203,15 +1249,17 @@ static void sync_newest_save_http(void) {
 
     scan_save_files();
     write_overlay_state(); /* first: needs no phone, and connecting to an absent one can block */
-    if (g_token[0] && g_sync_pending && g_active_root >= 0) {
+    /* No phone last time: leave it alone for half a minute. */
+    const int wait = g_http_fail_streak && (now - g_http_fail_tick) < (g_tick_freq ? g_tick_freq * 30u : 576000000ULL);
+    if (g_token[0] && g_sync_pending && g_active_root >= 0 && !wait) {
+        /* Connect first, so that the save file is not kept open meanwhile. */
+        const int sock = tcp_connect_host(g_http_port);
         char path[48];
         save_file_path(path, sizeof(path), g_active_root, g_active_file);
         FsFileHandle fh = 0;
         s64 best_sz = 0;
-        if (g_nn_fs_open(&fh, path, 1) == 0) {
-            const int sock = (g_nn_fs_size(&best_sz, fh) == 0 && best_sz > 0x1000 && best_sz < 16 * 1024 * 1024)
-                                 ? tcp_connect_host(g_http_port) : -1;
-            if (sock >= 0) {
+        if (sock >= 0 && g_nn_fs_open(&fh, path, 1) == 0) {
+            if (g_nn_fs_size(&best_sz, fh) == 0 && best_sz > 0x1000 && best_sz < 16 * 1024 * 1024) {
                 char hdr[384];
                 char fname[40] = "live_slot_00_save1_progress.sav";
                 fname[11] = (char)('0' + g_active_file);
@@ -1227,6 +1275,10 @@ static void sync_newest_save_http(void) {
 
                 int ok = tcp_send_all(sock, hdr, hp);
                 for (s64 off = 0; ok && off < best_sz; off += sizeof(g_io_buf)) {
+                    if (!__atomic_load_n(&g_save_mounted, __ATOMIC_ACQUIRE)) { /* the game is waiting to unmount */
+                        ok = 0;
+                        break;
+                    }
                     const u64 want = (u64)((best_sz - off) < (s64)sizeof(g_io_buf)
                                                ? (best_sz - off)
                                                : (s64)sizeof(g_io_buf));
@@ -1249,10 +1301,10 @@ static void sync_newest_save_http(void) {
                         flush_log();
                     }
                 }
-                g_nn_close(sock);
             }
             g_nn_fs_close(fh);
         }
+        if (sock >= 0) g_nn_close(sock);
     }
     __atomic_store_n(&g_sync_busy, 0u, __ATOMIC_RELEASE);
 }
@@ -1413,12 +1465,15 @@ static void send_pos_overlay(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, con
     send_to_overlay(&pkt, sizeof(pkt));
 }
 
+static int overlay_update_due(u64 now) {
+    return !g_last_overlay_tick || (now - g_last_overlay_tick) >= (g_tick_freq ? g_tick_freq / 20u : 960000ULL);
+}
+
 static void send_pos_udp(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const char *layer) {
     const u64 now = read_cntvct();
     /* The on-screen arrow gets up to 20 updates a second; the phone needs only 5. */
-    static u64 last_overlay_tick;
-    if (!last_overlay_tick || (now - last_overlay_tick) >= (g_tick_freq ? g_tick_freq / 20u : 960000ULL)) {
-        last_overlay_tick = now;
+    if (overlay_update_due(now)) {
+        g_last_overlay_tick = now;
         send_pos_overlay(px, py, pz, fx, fy, fz, layer);
         send_live_flags(now);
     }
@@ -1620,6 +1675,7 @@ static u32 hook_send_save_flags(void *self, void *delegate) {
 int hook_invoke_request_c(void *self, u64 x19_val, u64 x29_val) {
     (void)self;
     log_once(12u, "porter: invokeRequest enter\n");
+    if (!overlay_update_due(read_cntvct())) return 0; /* nothing would be sent: skip the memory checks */
     if (x29_val <= 0x10000000ULL || (x29_val & 7u) != 0) return 0;
     const u64 pos_addr = x29_val - 0x48u;
     if (!is_writable(pos_addr, 12u)) return 0;
@@ -1644,7 +1700,8 @@ int hook_invoke_request_c(void *self, u64 x19_val, u64 x29_val) {
     }
 
     const s64 y_cm = f32_to_hundredths(py);
-    const char *layer = y_cm < -15000 ? "depths" : (y_cm > 68000 ? "sky" : "surface");
+    /* Surface places go from -105 to 749 m; the Depths start at -132 m. Same limits as chests::layerAt. */
+    const char *layer = y_cm < -11800 ? "depths" : (y_cm >= 75000 ? "sky" : "surface");
     send_pos_udp(px, py, pz, fx, fy, fz, layer);
     return 0;
 }
@@ -2212,7 +2269,7 @@ static void hook_unmount(const char *name) {
     if (name && g_save_mount[0] && is_readable((u64)(uintptr_t)name, 1u) && str_eq(name, g_save_mount)) {
         __atomic_store_n(&g_save_mounted, 0u, __ATOMIC_RELEASE);
         while (__atomic_load_n(&g_sync_busy, __ATOMIC_ACQUIRE)) {
-            __asm__ volatile("yield");
+            svc_sleep_thread(1000000); /* 1 ms */
         }
         log_s("porter: Unmount=");
         log_s(g_save_mount);
