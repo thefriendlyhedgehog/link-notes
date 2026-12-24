@@ -12,6 +12,8 @@
 #include "common/mem.h"
 #include "common/sdlog.h"
 #include "common/types.h"
+#include "mod_flags.h" /* generated, see Makefile */
+#include "overlay_link.h"
 
 typedef int s32;
 
@@ -193,6 +195,9 @@ static u32 g_seen_playtime[2][6]; /* last playtime read from each file */
 static int g_active_root = -1;    /* playthrough and file saved most recently */
 static int g_active_file = -1;
 static u32 g_sync_pending = 1;
+static u32 g_state_pending;       /* overlay state file is older than the save */
+static u32 g_state_checked;
+static LnStateHeader g_state;
 static u64 g_last_sync_scan_tick;
 static u64 g_last_send_tick;
 static u64 g_last_pair_tick;
@@ -1052,12 +1057,134 @@ static void scan_save_files(void) {
         g_active_root = root_hit;
         g_active_file = file_hit;
         g_sync_pending = 1;
+        g_state_pending = 1;
     }
+}
+
+/* Copy what the overlay needs from the active save: mod flags, saved position, opened GUIDs.
+ * Uses g_io_buf, so g_sync_busy must be held. */
+static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
+    kh_memset(&g_state, 0, sizeof(g_state));
+    g_state.version = LN_STATE_VERSION;
+    g_state.slot = (u32)g_active_root;
+    g_state.file = (u32)g_active_file;
+    g_state.playtime = g_seen_playtime[g_active_root][g_active_file];
+
+    u32 pos_off = 0, guid_off = 0;
+    for (s64 off = 0; off < fsz && !guid_off; off += sizeof(g_io_buf)) {
+        const u64 want = (u64)((fsz - off) < (s64)sizeof(g_io_buf) ? (fsz - off) : (s64)sizeof(g_io_buf));
+        u64 got = 0;
+        if (g_nn_fs_read(&got, fh, off, g_io_buf, want) != 0 || got != want) return 0;
+        const u32 *u = (const u32 *)g_io_buf;
+        const u32 words = (u32)(got / 4u);
+        for (u32 i = (off == 0) ? (0x28u / 4u) : 0u; i + 1u < words; i += 2u) {
+            if (u[i] == 0xA3DB7114u) { /* end of table, value = GUID array offset */
+                guid_off = u[i + 1u];
+                break;
+            }
+            if (u[i] == 0xC884818Du) pos_off = u[i + 1u]; /* PlayerStatus.SavePos */
+            for (u32 f = 0; f < ARRAY_LEN(k_mod_flags); f++) {
+                if (u[i] == k_mod_flags[f] && g_state.flag_count < LN_MAX_FLAGS) {
+                    g_state.flags[g_state.flag_count++] = u[i];
+                    break;
+                }
+            }
+        }
+    }
+    if (!guid_off || (s64)guid_off >= fsz) return 0;
+
+    if (pos_off && (s64)pos_off + 12 <= fsz) {
+        u64 got = 0;
+        if (g_nn_fs_read(&got, fh, pos_off, g_io_buf, 12) == 0 && got == 12) {
+            kh_memcpy(g_state.pos, g_io_buf, 12);
+            g_state.has_pos = 1;
+        }
+    }
+
+    u32 sum = LN_FNV_START;
+    for (s64 off = guid_off; off + 8 <= fsz;) {
+        const u64 want = (u64)((fsz - off) < (s64)sizeof(g_io_buf) ? ((fsz - off) & ~7LL) : (s64)sizeof(g_io_buf));
+        u64 got = 0;
+        if (g_nn_fs_read(&got, fh, off, g_io_buf, want) != 0 || got != want) return 0;
+        const u64 *g = (const u64 *)g_io_buf;
+        u32 n = 0;
+        while (n < want / 8u && g[n]) n++;
+        if (g_state.guid_count + n > LN_MAX_GUIDS) return 0;
+        if (n && kh_sd_write_file(out, sizeof(g_state) + g_state.guid_count * 8ull, g_io_buf, n * 8ull)) return 0;
+        sum = ln_fnv(sum, g_io_buf, n * 8u);
+        g_state.guid_count += n;
+        if (n < want / 8u) break;
+        off += (s64)want;
+    }
+
+    g_state.magic = LN_STATE_MAGIC;
+    g_state.checksum = ln_fnv(sum, &g_state, sizeof(g_state));
+    return kh_sd_write_file(out, 0, &g_state, sizeof(g_state)) == 0;
 }
 /* [/save-scan] */
 
+/* After a launch the scan can only guess which file is in play. If the state file already
+ * describes a save that has not changed since, it knows better than the guess: keep it. */
+static int overlay_state_is_current(void) {
+    char path[0x301];
+    kh_memset(path, 0, sizeof(path));
+    append_str(path, 0, sizeof(path), LN_STATE_PATH);
+    u32 fh = 0;
+    const u32 mode = 1; /* Read */
+    const KhCmifRequest open = {
+        .in = &mode,
+        .in_size = sizeof(mode),
+        .pointer = path,
+        .pointer_size = sizeof(path),
+        .out_handle = &fh,
+    };
+    if (kh_cmif_send(g_sd_fs, 8, &open) || !fh) return 0;
+    const struct { u32 option, pad; u64 offset, size; } rd = {0, 0, 0, sizeof(g_state)};
+    u64 got = 0;
+    const KhCmifRequest r = {
+        .in = &rd,
+        .in_size = sizeof(rd),
+        .out = &got,
+        .out_size = sizeof(got),
+        .recv_buffer = {&g_state, sizeof(g_state), 1},
+    };
+    const Result rc = kh_cmif_send(fh, 0, &r);
+    svc_close_handle(fh);
+    return !rc && got == sizeof(g_state) && g_state.magic == LN_STATE_MAGIC && g_state.version == LN_STATE_VERSION
+        && g_state.slot < 2u && g_state.file < 6u && g_state.playtime
+        && g_seen_playtime[g_state.slot][g_state.file] == g_state.playtime;
+}
+
+static void write_overlay_state(void) {
+    if (!g_sd_fs || !g_state_pending || g_active_root < 0) return;
+    if (!g_state_checked) {
+        g_state_checked = 1;
+        if (overlay_state_is_current()) {
+            g_state_pending = 0;
+            return;
+        }
+    }
+    char path[48];
+    save_file_path(path, sizeof(path), g_active_root, g_active_file);
+    FsFileHandle fh = 0;
+    if (g_nn_fs_open(&fh, path, 1) != 0) return;
+    s64 fsz = 0;
+    u32 out = 0;
+    if (g_nn_fs_size(&fsz, fh) == 0 && !bridge_sd_open_write_file(LN_STATE_PATH, &out)) {
+        const int ok = build_overlay_state(fh, fsz, out);
+        svc_close_handle(out);
+        if (ok) g_state_pending = 0;
+        log_x("porter: overlay state ok=", (u64)ok);
+        log_x(" guids=", g_state.guid_count);
+        log_x(" flags=", g_state.flag_count);
+        log_s("\n");
+        flush_log();
+    }
+    g_nn_fs_close(fh);
+}
+
 static void sync_newest_save_http(void) {
-    if (!g_token[0] || !__atomic_load_n(&g_save_mounted, __ATOMIC_ACQUIRE) || !g_save_mount[0]
+    if (!__atomic_load_n(&g_save_mounted, __ATOMIC_ACQUIRE) || !g_save_mount[0]
         || !g_nn_fs_open || !g_nn_fs_size || !g_nn_fs_read || !g_nn_fs_close) return;
     const u64 now = read_cntvct();
     const u64 min_step = g_tick_freq ? (g_tick_freq * 2u) : 38400000ULL;
@@ -1070,7 +1197,8 @@ static void sync_newest_save_http(void) {
     g_last_sync_scan_tick = now;
 
     scan_save_files();
-    if (g_sync_pending && g_active_root >= 0) {
+    write_overlay_state(); /* first: needs no phone, and connecting to an absent one can block */
+    if (g_token[0] && g_sync_pending && g_active_root >= 0) {
         char path[48];
         save_file_path(path, sizeof(path), g_active_root, g_active_file);
         FsFileHandle fh = 0;
@@ -1223,6 +1351,27 @@ static void hook_env_get_creds(const void *self, u8 *out_creds) {
     log_once(2u, "porter: getCredentials\n");
 }
 
+/* Same update for the overlay on this console. Runs after send_udp_packet, which opens the socket. */
+static void send_pos_overlay(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const char *layer) {
+    static u32 seq;
+    const LnPosPacket pkt = {
+        .magic = LN_POS_MAGIC,
+        .seq = ++seq,
+        .pos = {px, py, pz},
+        .front = {fx, fy, fz},
+        .layer = layer[1] == 'k' ? LnLayer_Sky : (layer[0] == 'd' ? LnLayer_Depths : LnLayer_Surface),
+    };
+    SockAddrIn addr;
+    kh_memset(&addr, 0, sizeof(addr));
+    addr.sin_len = sizeof(addr);
+    addr.sin_family = 2; /* AF_INET */
+    addr.sin_port = (u16)((LN_POS_PORT >> 8) | ((LN_POS_PORT & 0xffu) << 8));
+    addr.sin_addr = __builtin_bswap32(0x7f000001u); /* 127.0.0.1 */
+    spin_lock(&g_udp_lock);
+    if (g_sock_fd >= 0 && g_nn_sendto) g_nn_sendto(g_sock_fd, &pkt, sizeof(pkt), 0x80 /* MSG_DONTWAIT */, &addr, sizeof(addr));
+    spin_unlock(&g_udp_lock);
+}
+
 static void send_pos_udp(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const char *layer) {
     const u64 now = read_cntvct();
     const u64 min_step = g_tick_freq ? (g_tick_freq / 5u) : 3840000ULL; /* ~200 ms */
@@ -1251,6 +1400,7 @@ static void send_pos_udp(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const c
     json[pos] = 0;
 
     send_udp_packet(json, pos);
+    send_pos_overlay(px, py, pz, fx, fy, fz, layer);
     static volatile u32 logged_pos;
     if (!__atomic_exchange_n(&logged_pos, 1u, __ATOMIC_ACQ_REL)) {
         log_s("porter: first pos UDP packet sent\n");
