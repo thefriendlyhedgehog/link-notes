@@ -92,7 +92,58 @@ static u32 g_self_idx;
 static u32 g_main_idx = 1;
 static u32 g_sdk_idx;
 
-static u32 g_ro;
+static u32 g_sd_fs;
+
+static int bridge_open_sd_fs(void) {
+    if (g_sd_fs) return 1;
+    u32 ro = 0;
+    if (kh_ro_open(&ro) || !ro) return 0;
+
+    u32 hen = 0, fsp = 0, sd = 0;
+    if (!kh_ro_get_hen_session(ro, &hen) && hen) {
+        const KhCmifRequest get_fsp = {.out_handle = &fsp};
+        if (!kh_cmif_send(hen, 16, &get_fsp) && fsp) {
+            const KhCmifRequest get_sd = {.out_handle = &sd};
+            if (!kh_cmif_send(fsp, 18, &get_sd) && sd) {
+                g_sd_fs = sd;
+            }
+            svc_close_handle(fsp);
+        }
+        svc_close_handle(hen);
+    }
+    svc_close_handle(ro);
+    return g_sd_fs != 0;
+}
+
+static Result bridge_sd_open_write_file(const char *name, u32 *out_file) {
+    *out_file = 0;
+    if (!g_sd_fs) return 0xdead0010u;
+
+    char path[0x301];
+    kh_memset(path, 0, sizeof(path));
+    for (u32 i = 0; name[i] && i + 1 < sizeof(path); i++) path[i] = name[i];
+
+    const struct { u32 option, pad; u64 size; } create = {0, 0, 0};
+    const KhCmifRequest make = {
+        .in = &create,
+        .in_size = sizeof(create),
+        .pointer = path,
+        .pointer_size = sizeof(path),
+    };
+    kh_cmif_send(g_sd_fs, 0, &make); /* fails if file already exists */
+
+    const u32 mode = 7; /* read | write | append */
+    const KhCmifRequest open = {
+        .in = &mode,
+        .in_size = sizeof(mode),
+        .pointer = path,
+        .pointer_size = sizeof(path),
+        .out_handle = out_file,
+    };
+    Result rc = kh_cmif_send(g_sd_fs, 8, &open);
+    if (!rc && *out_file) kh_sd_set_size(*out_file, 0);
+    return rc ? rc : (*out_file ? 0 : 0xdead0011u);
+}
 static u32 g_host_ip_be = DefaultIpBe;
 static u16 g_host_port = DefaultPort;
 static u16 g_http_port = DefaultHttpPort;
@@ -172,9 +223,9 @@ static void log_x(const char *k, u64 v) {
 }
 
 static void flush_log(void) {
-    if (!g_ro || !g_log_len) return;
+    if (!g_sd_fs || !g_log_len) return;
     u32 f = 0;
-    if (kh_sd_open_file(g_ro, "/kaihen/link-notes-bridge.log", &f)) return;
+    if (bridge_sd_open_write_file("/kaihen/link-notes-bridge.log", &f)) return;
     kh_sd_write_file(f, 0, g_log, g_log_len);
     svc_close_handle(f);
 }
@@ -382,6 +433,7 @@ static int parse_ipv4(const char *s, u32 *out_be) {
 }
 
 static void load_config(void) {
+    if (!g_sd_fs) return;
     static char path[0x301];
     static char buf[512];
     kh_memset(path, 0, sizeof(path));
@@ -389,92 +441,82 @@ static void load_config(void) {
     const char *cfg_legacy = "/kaihen/config/zelda-notes.ini";
     for (u32 i = 0; cfg[i] && i + 1 < sizeof(path); i++) path[i] = cfg[i];
 
-    u32 hen = 0, fsp = 0, sd = 0, fh = 0;
-    if (kh_ro_get_hen_session(g_ro, &hen) || !hen) return;
-    const KhCmifRequest get_fsp = {.out_handle = &fsp};
-    if (!kh_cmif_send(hen, 16, &get_fsp) && fsp) {
-        const KhCmifRequest get_sd = {.out_handle = &sd};
-        if (!kh_cmif_send(fsp, 18, &get_sd) && sd) {
-            const u32 mode = 1; /* Read */
-            const KhCmifRequest open = {
-                .in = &mode,
-                .in_size = sizeof(mode),
-                .pointer = path,
-                .pointer_size = sizeof(path),
-                .out_handle = &fh,
-            };
-            if (kh_cmif_send(sd, 8, &open) || !fh) {
-                fh = 0;
-                kh_memset(path, 0, sizeof(path));
-                for (u32 i = 0; cfg_legacy[i] && i + 1 < sizeof(path); i++) path[i] = cfg_legacy[i];
-                kh_cmif_send(sd, 8, &open);
-            }
-            if (fh) {
-                kh_memset(buf, 0, sizeof(buf));
-                const struct { u32 option, pad; u64 offset, size; } rd = {0, 0, 0, sizeof(buf) - 1};
-                u64 got = 0;
-                const KhCmifRequest r = {
-                    .in = &rd,
-                    .in_size = sizeof(rd),
-                    .out = &got,
-                    .out_size = sizeof(got),
-                    .recv_buffer = {buf, sizeof(buf) - 1, 1},
-                };
-                if (!kh_cmif_send(fh, 0, &r) && got > 0) {
-                    const char *p = buf;
-                    while (*p) {
-                        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-                        if (!*p) break;
-                        if (p[0] == 'h' && p[1] == 'o' && p[2] == 's' && p[3] == 't') {
-                            const char *eq = p + 4;
-                            while (*eq == ' ' || *eq == '\t' || *eq == '=') eq++;
-                            u32 ip = 0;
-                            if (parse_ipv4(eq, &ip)) g_host_ip_be = ip;
-                        } else if (p[0] == 'p' && p[1] == 'o' && p[2] == 'r' && p[3] == 't') {
-                            const char *eq = p + 4;
-                            while (*eq == ' ' || *eq == '\t' || *eq == '=') eq++;
-                            u32 port = 0;
-                            while (*eq >= '0' && *eq <= '9') {
-                                port = port * 10u + (u32)(*eq - '0');
-                                eq++;
-                            }
-                            if (port > 0 && port < 65536u) g_host_port = (u16)port;
-                        } else if (p[0] == 'h' && p[1] == 't' && p[2] == 't' && p[3] == 'p' &&
-                                   p[4] == '_' && p[5] == 'p' && p[6] == 'o' && p[7] == 'r' && p[8] == 't') {
-                            const char *eq = p + 9;
-                            while (*eq == ' ' || *eq == '\t' || *eq == '=') eq++;
-                            u32 port = 0;
-                            while (*eq >= '0' && *eq <= '9') {
-                                port = port * 10u + (u32)(*eq - '0');
-                                eq++;
-                            }
-                            if (port > 0 && port < 65536u) g_http_port = (u16)port;
-                        } else if (p[0] == 't' && p[1] == 'o' && p[2] == 'k' && p[3] == 'e' && p[4] == 'n') {
-                            const char *eq = p + 5;
-                            while (*eq == ' ' || *eq == '\t' || *eq == '=') eq++;
-                            u32 ti = 0;
-                            while (eq[ti] && eq[ti] != ' ' && eq[ti] != '\t' && eq[ti] != '\r' &&
-                                   eq[ti] != '\n' && ti + 1u < sizeof(g_token)) {
-                                g_token[ti] = eq[ti];
-                                ti++;
-                            }
-                            g_token[ti] = 0;
-                        } else if (p[0] == 'b' && p[1] == 'r' && p[2] == 'o' && p[3] == 'a' && p[4] == 'd' &&
-                                   p[5] == 'c' && p[6] == 'a' && p[7] == 's' && p[8] == 't') {
-                            const char *eq = p + 9;
-                            while (*eq == ' ' || *eq == '\t' || *eq == '=') eq++;
-                            g_broadcast_enabled = (*eq == '1') ? 1u : 0u;
-                        }
-                        while (*p && *p != '\n') p++;
-                    }
-                }
-                svc_close_handle(fh);
-            }
-            svc_close_handle(sd);
-        }
-        svc_close_handle(fsp);
+    u32 fh = 0;
+    const u32 mode = 1; /* Read */
+    const KhCmifRequest open = {
+        .in = &mode,
+        .in_size = sizeof(mode),
+        .pointer = path,
+        .pointer_size = sizeof(path),
+        .out_handle = &fh,
+    };
+    if (kh_cmif_send(g_sd_fs, 8, &open) || !fh) {
+        fh = 0;
+        kh_memset(path, 0, sizeof(path));
+        for (u32 i = 0; cfg_legacy[i] && i + 1 < sizeof(path); i++) path[i] = cfg_legacy[i];
+        kh_cmif_send(g_sd_fs, 8, &open);
     }
-    svc_close_handle(hen);
+    if (fh) {
+        kh_memset(buf, 0, sizeof(buf));
+        const struct { u32 option, pad; u64 offset, size; } rd = {0, 0, 0, sizeof(buf) - 1};
+        u64 got = 0;
+        const KhCmifRequest r = {
+            .in = &rd,
+            .in_size = sizeof(rd),
+            .out = &got,
+            .out_size = sizeof(got),
+            .recv_buffer = {buf, sizeof(buf) - 1, 1},
+        };
+        if (!kh_cmif_send(fh, 0, &r) && got > 0) {
+            const char *p = buf;
+            while (*p) {
+                while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+                if (!*p) break;
+                if (p[0] == 'h' && p[1] == 'o' && p[2] == 's' && p[3] == 't') {
+                    const char *eq = p + 4;
+                    while (*eq == ' ' || *eq == '\t' || *eq == '=') eq++;
+                    u32 ip = 0;
+                    if (parse_ipv4(eq, &ip)) g_host_ip_be = ip;
+                } else if (p[0] == 'p' && p[1] == 'o' && p[2] == 'r' && p[3] == 't') {
+                    const char *eq = p + 4;
+                    while (*eq == ' ' || *eq == '\t' || *eq == '=') eq++;
+                    u32 port = 0;
+                    while (*eq >= '0' && *eq <= '9') {
+                        port = port * 10u + (u32)(*eq - '0');
+                        eq++;
+                    }
+                    if (port > 0 && port < 65536u) g_host_port = (u16)port;
+                } else if (p[0] == 'h' && p[1] == 't' && p[2] == 't' && p[3] == 'p' &&
+                           p[4] == '_' && p[5] == 'p' && p[6] == 'o' && p[7] == 'r' && p[8] == 't') {
+                    const char *eq = p + 9;
+                    while (*eq == ' ' || *eq == '\t' || *eq == '=') eq++;
+                    u32 port = 0;
+                    while (*eq >= '0' && *eq <= '9') {
+                        port = port * 10u + (u32)(*eq - '0');
+                        eq++;
+                    }
+                    if (port > 0 && port < 65536u) g_http_port = (u16)port;
+                } else if (p[0] == 't' && p[1] == 'o' && p[2] == 'k' && p[3] == 'e' && p[4] == 'n') {
+                    const char *eq = p + 5;
+                    while (*eq == ' ' || *eq == '\t' || *eq == '=') eq++;
+                    u32 ti = 0;
+                    while (eq[ti] && eq[ti] != ' ' && eq[ti] != '\t' && eq[ti] != '\r' &&
+                           eq[ti] != '\n' && ti + 1u < sizeof(g_token)) {
+                        g_token[ti] = eq[ti];
+                        ti++;
+                    }
+                    g_token[ti] = 0;
+                } else if (p[0] == 'b' && p[1] == 'r' && p[2] == 'o' && p[3] == 'a' && p[4] == 'd' &&
+                           p[5] == 'c' && p[6] == 'a' && p[7] == 's' && p[8] == 't') {
+                    const char *eq = p + 9;
+                    while (*eq == ' ' || *eq == '\t' || *eq == '=') eq++;
+                    g_broadcast_enabled = (*eq == '1') ? 1u : 0u;
+                }
+                while (*p && *p != '\n') p++;
+            }
+        }
+        svc_close_handle(fh);
+    }
 }
 
 /* ---- Integer-only IEEE-754 float formatting & UDP telemetry ------------- */
@@ -603,7 +645,7 @@ static int ensure_sock_init_locked(void) {
 }
 
 static void save_config_sd(void) {
-    if (!g_ro || !g_token[0]) return;
+    if (!g_sd_fs || !g_token[0]) return;
     char buf[256];
     u32 pos = 0;
     pos = append_str(buf, pos, sizeof(buf), "# SD:/kaihen/config/link-notes.ini\nhost=");
@@ -623,7 +665,7 @@ static void save_config_sd(void) {
     pos = append_str(buf, pos, sizeof(buf), "\nbroadcast=0\n");
 
     u32 f = 0;
-    if (kh_sd_open_file(g_ro, "/kaihen/config/link-notes.ini", &f)) return;
+    if (bridge_sd_open_write_file("/kaihen/config/link-notes.ini", &f)) return;
     kh_sd_set_size(f, pos);
     kh_sd_write_file(f, 0, buf, pos);
     svc_close_handle(f);
@@ -2028,8 +2070,7 @@ void bridge_init(void) {
     g_tick_freq = read_cntfrq();
     if (!find_modules()) return;
 
-    kh_ro_open(&g_ro);
-    if (g_ro) load_config();
+    if (bridge_open_sd_fs()) load_config();
 
     log_x("porter-s2-bridge: main=", g_modules[g_main_idx].base);
     log_x(" sdk=", g_modules[g_sdk_idx].base);
