@@ -18,6 +18,9 @@ COMMON_S := $(S1_COMMON)/arch/aarch64_svc.S
 
 all: dist/subsdk2 dist/subsdk2-release
 
+build/mod_flags.h: ../server/data/mods.json ../overlay/tools/build_chests.py
+	$(PYTHON) ../overlay/tools/build_chests.py --flags-h $@
+
 define BUILD_VARIANT
 build/$(1)/start.o: start.S
 	@mkdir -p $$(dir $$@)
@@ -27,9 +30,9 @@ build/$(1)/aarch64_svc.o: $(COMMON_S)
 	@mkdir -p $$(dir $$@)
 	$(AARCH64_CC) $(A64_ASFLAGS) $(2) -c $$< -o $$@
 
-build/$(1)/bridge.o: bridge.c
+build/$(1)/bridge.o: bridge.c overlay_link.h build/mod_flags.h
 	@mkdir -p $$(dir $$@)
-	$(AARCH64_CC) $(A64_CFLAGS) $(2) -c $$< -o $$@
+	$(AARCH64_CC) $(A64_CFLAGS) $(2) -Ibuild -c $$< -o $$@
 
 build/$(1)/cmif.o: $(S1_COMMON)/cmif.c
 	@mkdir -p $$(dir $$@)

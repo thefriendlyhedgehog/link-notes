@@ -1,0 +1,128 @@
+// Live data for the GUIs: position over local UDP, opened chests from the bridge's state file.
+#pragma once
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <switch.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <string>
+
+#include "chests.hpp"
+#include "chests_bin.h"
+
+class Model {
+public:
+    chests::Table table;
+    chests::State state;
+    std::vector<uint16_t> open; // unopened chests from installed mods
+    chests::Vec3 pos, front;
+    chests::Guide guide;
+    int layer = LnLayer_Surface;
+    bool haveTable = false, haveState = false, live = false;
+
+    void init() {
+        haveTable = table.load(chests_bin, chests_bin_size);
+        static constexpr SocketInitConfig config = {
+            .tcp_tx_buf_size = 0x800,
+            .tcp_rx_buf_size = 0x800,
+            .tcp_tx_buf_max_size = 0,
+            .tcp_rx_buf_max_size = 0,
+            .udp_tx_buf_size = 0x400,
+            .udp_rx_buf_size = 0x1000,
+            .sb_efficiency = 1,
+            .num_bsd_sessions = 1,
+            .bsd_service_type = BsdServiceType_Auto,
+        };
+        m_socketRc = socketInitialize(&config);
+        if (R_FAILED(m_socketRc)) return;
+        m_fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (m_fd < 0) return;
+        const int one = 1;
+        setsockopt(m_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        sockaddr_in at{};
+        at.sin_family = AF_INET;
+        at.sin_port = htons(LN_POS_PORT);
+        at.sin_addr.s_addr = htonl(0x7f000001); // 127.0.0.1
+        // Never read a socket that could block the overlay's drawing.
+        if (fcntl(m_fd, F_SETFL, O_NONBLOCK) != 0 || bind(m_fd, reinterpret_cast<sockaddr *>(&at), sizeof(at)) != 0) {
+            close(m_fd);
+            m_fd = -1;
+        }
+    }
+
+    void exit() {
+        if (m_fd >= 0) close(m_fd);
+        m_fd = -1;
+        if (R_SUCCEEDED(m_socketRc)) socketExit();
+        m_socketRc = -1;
+    }
+
+    // Called every frame; the state file is only looked at every 2 seconds.
+    void poll() {
+        const u64 now = armTicksToNs(armGetSystemTick()) / 1000000ULL;
+        LnPosPacket p;
+        for (int i = 0; m_fd >= 0 && i < 64; i++) {
+            const ssize_t n = recv(m_fd, &p, sizeof(p), 0);
+            if (n < 0) break;
+            if (n != sizeof(p) || p.magic != LN_POS_MAGIC) continue;
+            const chests::Vec3 v{chests::asFloat(p.pos[0]), chests::asFloat(p.pos[1]), chests::asFloat(p.pos[2])};
+            if (!(std::fabs(v.x) < 20000.f && std::fabs(v.y) < 20000.f && std::fabs(v.z) < 20000.f)) continue;
+            pos = v;
+            front = {chests::asFloat(p.front[0]), chests::asFloat(p.front[1]), chests::asFloat(p.front[2])};
+            layer = p.layer <= LnLayer_Depths ? int(p.layer) : int(chests::layerAt(v.y));
+            m_lastPos = now;
+            live = true;
+        }
+        if (live && now - m_lastPos > 5000) live = false;
+        if (!m_lastState || now - m_lastState > 2000) {
+            m_lastState = now;
+            readState();
+        }
+    }
+
+    bool havePos() const { return m_lastPos || (haveState && state.head.has_pos); }
+
+    std::string status() const {
+        if (!haveTable) return "Chest data is damaged";
+        if (!haveState) return "Save your game once to start";
+        if (live) return "Following Link live";
+        if (m_lastPos) return "Paused: where Link last was";
+        return havePos() ? "Not live: using your last save" : "Waiting for Link's position";
+    }
+
+private:
+    void readState() {
+        FILE *f = std::fopen("sdmc:" LN_STATE_PATH, "rb");
+        if (!f) return;
+        std::vector<uint8_t> buf(sizeof(LnStateHeader) + 0x4000);
+        size_t n = 0, got;
+        while ((got = std::fread(buf.data() + n, 1, buf.size() - n, f)) > 0) {
+            n += got;
+            if (n == buf.size()) {
+                if (n > sizeof(LnStateHeader) + LN_MAX_GUIDS * 8u) break;
+                buf.resize(n * 2);
+            }
+        }
+        std::fclose(f);
+        LnStateHeader h;
+        if (n < sizeof(h)) return;
+        std::memcpy(&h, buf.data(), sizeof(h));
+        if (haveState && h.checksum == state.head.checksum) return;
+        if (!state.load(buf.data(), n)) return; // half written: keep the old one, try again later
+        haveState = true;
+        open = chests::unopened(table, state);
+        if (!m_lastPos && h.has_pos) {
+            pos = {chests::asFloat(h.pos[0]), chests::asFloat(h.pos[1]), chests::asFloat(h.pos[2])};
+            layer = chests::layerAt(pos.y);
+        }
+    }
+
+    Result m_socketRc = -1;
+    int m_fd = -1;
+    u64 m_lastPos = 0, m_lastState = 0;
+};
+
+inline Model g_model;

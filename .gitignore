@@ -29,3 +29,14 @@ server/data/live_flags.json
 server/data/photos.json
 server/data/photos/
 server/saves/
+
+# Overlay build output and copied libultrahand
+overlay/build/
+overlay/build_switch2/
+overlay/data/
+overlay/lib/
+overlay/out/
+overlay/*.ovl
+overlay/*.nacp
+overlay/*.elf
+overlay/*.log
