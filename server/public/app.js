@@ -272,8 +272,56 @@
 
       if (state.testGps) {
         setPlayerPos({ x, y, z, layer: state.layer, active: true }, true);
+        return;
+      }
+      selectAtPoint(ev.containerPoint, tapReach(ev.originalEvent));
+    });
+    map.on("mousemove", (ev) => {
+      if (window.matchMedia("(hover: hover)").matches) {
+        map.getContainer().style.cursor = itemsNear(ev.containerPoint, TAP_REACH_MOUSE).length ? "pointer" : "";
       }
     });
+    map.on("zoomend", () => {
+      if (markerGrowth() !== drawnGrowth) renderMapMarkers();
+    });
+  }
+
+  // How far (screen px) from a marker's centre a tap may land and still select it.
+  const TAP_REACH_TOUCH = 30;
+  const TAP_REACH_MOUSE = 12;
+  const STACK_PX = 10; // markers this close together count as one pile
+  let drawnItems = [];
+  let drawnGrowth = 0;
+
+  function tapReach(ev) {
+    const touch = ev?.pointerType ? ev.pointerType !== "mouse" : window.matchMedia("(pointer: coarse)").matches;
+    return touch ? TAP_REACH_TOUCH : TAP_REACH_MOUSE;
+  }
+
+  // Dots stay small on the overview and grow once there is room for them.
+  function markerGrowth() {
+    const zoom = map.getZoom();
+    return zoom >= 6 ? 4 : zoom >= 5 ? 2 : zoom >= 4 ? 1 : 0;
+  }
+
+  function itemsNear(point, reach) {
+    return drawnItems
+      .map((item) => ({ item, at: map.latLngToContainerPoint([item.z, item.x]) }))
+      .map((c) => ({ ...c, d: c.at.distanceTo(point) }))
+      .filter((c) => c.d <= reach)
+      .sort((a, b) => a.d - b.d);
+  }
+
+  // Pick the marker closest to the tap; tapping a pile again steps through it.
+  function selectAtPoint(point, reach) {
+    const near = itemsNear(point, reach);
+    if (!near.length) return;
+    const pile = near.filter((c) => c.at.distanceTo(near[0].at) <= STACK_PX).map((c) => c.item);
+    pile.sort((a, b) => a.id.localeCompare(b.id));
+    const current = state.selectedItem ? pile.findIndex((it) => it.id === state.selectedItem.id) : -1;
+    const next = current >= 0 ? (current + 1) % pile.length : pile.indexOf(near[0].item);
+    openItemDetail(pile[next]);
+    if (pile.length > 1) $("detail-cat").textContent += ` • ${next + 1} of ${pile.length}, tap for next`;
   }
 
   function setLayer(layer) {
@@ -304,6 +352,8 @@
   function renderMapMarkers() {
     if (!map || !markerLayerGroup) return;
     markerLayerGroup.clearLayers();
+    drawnItems = [];
+    drawnGrowth = markerGrowth();
     const q = state.search.trim().toLowerCase();
 
     for (const item of state.items) {
@@ -321,17 +371,14 @@
       const masked = state.spoilerFree && !done;
       const m = L.circleMarker([item.z, item.x], {
         renderer: canvasRenderer,
-        radius: isSelected ? meta.radius + 3 : masked ? 4 : meta.radius,
+        interactive: false, // taps are matched to the nearest marker in selectAtPoint
+        radius: drawnGrowth + (isSelected ? meta.radius + 3 : masked ? 4 : meta.radius),
         color: isSelected ? "#ffffff" : done ? "#3b4c58" : masked ? "#8ea1b0" : meta.color,
         weight: isSelected ? 2.5 : 1.3,
         fillColor: done ? "#26333d" : masked ? "#354654" : meta.color,
         fillOpacity: done ? 0.32 : masked ? 0.55 : 0.85,
       });
-      m.on("click", (ev) => {
-        if (state.testGps || state.dropNoteMode) return;
-        L.DomEvent.stopPropagation(ev);
-        openItemDetail(item);
-      });
+      drawnItems.push(item);
       markerLayerGroup.addLayer(m);
     }
   }
@@ -345,9 +392,9 @@
       if (q && !n.title.toLowerCase().includes(q) && !n.body.toLowerCase().includes(q)) continue;
       const icon = L.divIcon({
         className: "note-pin",
-        html: `<div style="width:14px;height:14px;transform:rotate(45deg);background:#f2d58b;border:2px solid #0b1116;box-shadow:0 0 8px rgba(242,213,139,0.7)"></div>`,
-        iconSize: [14, 14],
-        iconAnchor: [7, 7],
+        html: `<div style="width:14px;height:14px;margin:13px;transform:rotate(45deg);background:#f2d58b;border:2px solid #0b1116;box-shadow:0 0 8px rgba(242,213,139,0.7)"></div>`,
+        iconSize: [40, 40], // the pin itself is 14px; the rest is touch area
+        iconAnchor: [20, 20],
       });
       const m = L.marker([n.z, n.x], { icon });
       m.on("click", (ev) => {
