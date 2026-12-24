@@ -92,6 +92,13 @@ int main(int, char **argv) {
     entry(t.all[cloth].guid).value = 1;
     assert(s.apply(t, read(), fresh) && fresh == std::vector<uint16_t>{cloth});
     assert(!has(chests::unopened(t, s), cloth) && chests::unopened(t, s).size() == before - 1);
+    // Nothing new: nothing to work out again. Flags that moved in memory are found again.
+    assert(s.apply(t, read(), fresh) && !s.changed);
+    list.insert(list.begin(), LnKeyedFlag{1, 0, 0, {}});
+    put(mgr, LN_KEYED_COUNT, u32(list.size()));
+    put(mgr, LN_KEYED_LIST, map(list.data(), list.size() * sizeof(list[0])));
+    assert(s.apply(t, read(), fresh) && !s.changed);
+
     // An older save was loaded.
     entry(t.all[cloth].guid).value = 0;
     fresh.clear();

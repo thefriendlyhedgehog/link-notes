@@ -112,27 +112,26 @@ private:
             justOpened = fresh[0];
             justOpenedAt = now;
         }
+        if (state.changed || !m_haveLive) refresh();
         m_haveLive = true;
-        refresh();
     }
 
     void readState() {
         FILE *f = std::fopen("sdmc:" LN_STATE_PATH, "rb");
         if (!f) return;
-        std::vector<uint8_t> buf(sizeof(LnStateHeader) + 0x4000);
-        size_t n = 0, got;
-        while ((got = std::fread(buf.data() + n, 1, buf.size() - n, f)) > 0) {
-            n += got;
-            if (n == buf.size()) {
-                if (n > sizeof(LnStateHeader) + LN_MAX_GUIDS * 8u) break;
-                buf.resize(n * 2);
-            }
+        // Only the header, unless the game was saved since.
+        LnStateHeader h;
+        const bool fresh = std::fread(&h, 1, sizeof(h), f) == sizeof(h) && h.guid_count <= LN_MAX_GUIDS &&
+                           !(haveState && h.checksum == state.head.checksum);
+        std::vector<uint8_t> buf;
+        size_t n = 0;
+        if (fresh) {
+            buf.resize(sizeof(h) + h.guid_count * 8u);
+            std::memcpy(buf.data(), &h, sizeof(h));
+            n = sizeof(h) + std::fread(buf.data() + sizeof(h), 1, buf.size() - sizeof(h), f);
         }
         std::fclose(f);
-        LnStateHeader h;
-        if (n < sizeof(h)) return;
-        std::memcpy(&h, buf.data(), sizeof(h));
-        if (haveState && h.checksum == state.head.checksum) return;
+        if (!fresh) return;
         if (!state.load(buf.data(), n)) return; // half written: keep the old one, try again later
         m_haveLive = false;
         haveState = true;

@@ -80,7 +80,7 @@ inline float asFloat(uint32_t bits) {
 }
 
 inline uint8_t layerAt(float y) {
-    return y >= 750.f ? LnLayer_Sky : y < -50.f ? LnLayer_Depths : LnLayer_Surface;
+    return y >= 750.f ? LnLayer_Sky : y < -118.f ? LnLayer_Depths : LnLayer_Surface;
 }
 
 // The file the bridge writes after each save, kept current by its live reports.
@@ -88,6 +88,7 @@ inline uint8_t layerAt(float y) {
 struct State {
     LnStateHeader head{};
     std::vector<uint64_t> opened; // sorted
+    bool changed = false;         // by the last apply()
 
     bool load(const uint8_t *data, size_t size) {
         LnStateHeader h;
@@ -110,6 +111,7 @@ struct State {
     // `fresh` gets the chests opened since the last call.
     bool apply(const Table &t, const LnLivePacket &p, std::vector<uint16_t> &fresh) {
         if (p.magic != LN_LIVE_MAGIC || p.table_id != t.id) return false;
+        changed = false;
         for (size_t i = 0; i < t.all.size(); i++) {
             const uint64_t guid = t.all[i].guid;
             const bool now = p.opened[i / 32] >> (i % 32) & 1;
@@ -117,12 +119,17 @@ struct State {
             const bool was = at != opened.end() && *at == guid;
             if (now && !was) {
                 opened.insert(at, guid);
+                changed = true;
                 fresh.push_back(static_cast<uint16_t>(i));
             } else if (!now && was) {
                 opened.erase(at); // an older save was loaded
+                changed = true;
             }
         }
-        for (size_t i = 0; i < t.needs.size(); i++) head.progress[i] = {t.needs[i].flag, p.progress[i]};
+        for (size_t i = 0; i < t.needs.size(); i++) {
+            changed |= head.progress[i].flag != t.needs[i].flag || head.progress[i].value != p.progress[i];
+            head.progress[i] = {t.needs[i].flag, p.progress[i]};
+        }
         return true;
     }
     // False while the quest that makes the chest appear is not far enough.

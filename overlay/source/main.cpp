@@ -92,9 +92,13 @@ public:
     }
 
     void update() override {
-        svcSleepThread(12'000'000ULL); // about 30 frames a second: smooth, and leaves most of the CPU to the game
+        // About 30 frames a second while Link moves or turns, and far fewer while he stands still,
+        // to leave the CPU to the game.
+        svcSleepThread(armTicksToNs(armGetSystemTick()) - m_lastMove < 1'000'000'000ULL ? 12'000'000LL : 60'000'000LL);
+        const chests::Vec3 pos = g_model.pos, front = g_model.front;
         g_model.poll();
         const u64 now = armTicksToNs(armGetSystemTick());
+        if (chests::distance(pos, g_model.pos) > 0.02f || chests::distance(front, g_model.front) > 0.002f) m_lastMove = now;
         if (gameEnded(now)) {
             tsl::Overlay::get()->close();
             return;
@@ -189,7 +193,7 @@ private:
     int m_target = -1, m_door = -1;
     chests::WayIn m_way;
     bool m_released = false;
-    u64 m_start = 0, m_frame = 0, m_game = 0, m_lastLook = 0;
+    u64 m_start = 0, m_frame = 0, m_game = 0, m_lastLook = 0, m_lastMove = 0;
     int m_gone = 0;
     chests::Glide m_glide;
 };
