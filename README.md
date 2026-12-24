@@ -12,9 +12,13 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 | <img src="docs/screenshots/home.png" alt="Link Notes Home Launcher" width="210" /> | <img src="docs/screenshots/map.png" alt="Live Map and GPS Navigation" width="210" /> | <img src="docs/screenshots/playdata.png" alt="Play Data and Link Notes Medals" width="210" /> | <img src="docs/screenshots/pairing.png" alt="Zero-Config Switch 2 Pairing" width="210" /> |
 
 ### Tablet / Unfolded View
-| Home Launcher (Tablet) | Live Map & GPS (Tablet) |
+| Live Map & Mod Chests | Filters & Detected Mods |
 | :---: | :---: |
-| <img src="docs/screenshots/unfolded-home.png" alt="Link Notes Home Launcher (Unfolded)" width="420" /> | <img src="docs/screenshots/unfolded-map.png" alt="Live Map and GPS (Unfolded)" width="420" /> |
+| <img src="docs/screenshots/unfolded-map.png" alt="Live map with a mod outfit chest selected" width="420" /> | <img src="docs/screenshots/unfolded-mods.png" alt="Map filters with detected mods" width="420" /> |
+
+| Play Data & Medals | Home Launcher |
+| :---: | :---: |
+| <img src="docs/screenshots/unfolded-playdata.png" alt="Play data and medals" width="420" /> | <img src="docs/screenshots/unfolded-home.png" alt="Link Notes home launcher, connected to a Switch 2" width="420" /> |
 
 ---
 
