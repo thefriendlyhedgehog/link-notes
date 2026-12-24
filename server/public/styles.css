@@ -519,11 +519,8 @@ html, body {
   position: absolute;
   top: 10px;
   left: 10px;
-  right: 10px;
+  right: 124px; /* the layers are there */
   display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  align-items: center;
   z-index: 600;
   pointer-events: none;
 }
@@ -594,7 +591,7 @@ html, body {
 .layer-rail {
   position: absolute;
   right: 10px;
-  top: 51px; /* level with the second row of map controls */
+  top: 10px;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -621,16 +618,6 @@ html, body {
   height: 22px;
 }
 
-/* Wide enough for one row of map controls: line the layers up with it */
-@media (min-width: 600px) {
-  .layer-rail {
-    top: 10px;
-  }
-  .map-controls-top {
-    right: 124px;
-  }
-}
-
 .layer-btn.active {
   color: var(--gold-bright);
   border-color: var(--gold);
@@ -645,14 +632,22 @@ html, body {
   right: 10px;
   bottom: 12px;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 7px;
   z-index: 600;
   pointer-events: none;
 }
 
-.map-actions-bottom > * {
+.map-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.map-row > * {
   pointer-events: auto;
+  height: 34px;
+  white-space: nowrap;
 }
 
 .action-chip {
@@ -674,7 +669,7 @@ html, body {
 .action-chip.active {
   border-color: var(--cyan);
   color: var(--cyan);
-  background: rgba(76, 227, 198, 0.16);
+  background: rgba(22, 58, 58, 0.95);
 }
 
 /* Navigation HUD */
@@ -737,11 +732,11 @@ html, body {
 /* Filter Drawer */
 .drawer {
   position: absolute;
-  top: 56px;
+  bottom: 95px; /* above the two rows of buttons */
   left: 10px;
   right: 10px;
   max-width: 500px;
-  max-height: 74vh;
+  max-height: calc(100% - 105px);
   background: rgba(15, 24, 31, 0.97);
   border: 1px solid var(--border);
   border-radius: 14px;

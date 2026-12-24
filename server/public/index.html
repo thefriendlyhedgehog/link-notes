@@ -173,16 +173,6 @@
             <span class="search-icon">⌕</span>
             <input id="map-search" type="search" placeholder="Search shrines, koroks, notes..." autocomplete="off" />
           </div>
-          <button id="btn-filters" class="pill-btn" title="Category Filters">
-            <span>Filters</span>
-            <span class="badge" id="active-filter-badge">All</span>
-          </button>
-          <button id="btn-hide-done" class="pill-btn toggle-btn" title="Hide Completed Items">
-            Hide Done
-          </button>
-          <button id="btn-spoiler-free" class="pill-btn toggle-btn" title="Spoiler-Free Mode">
-            Spoiler-Free
-          </button>
         </div>
 
         <!-- Layer Switcher (Sky / Surface / Depths) -->
@@ -203,10 +193,25 @@
 
         <!-- Quick Action Floating Buttons -->
         <div class="map-actions-bottom">
-          <button id="btn-nearest" class="action-chip gold">Nearest Uncollected</button>
-          <button id="btn-follow" class="action-chip">Follow: Off</button>
-          <button id="btn-drop-note" class="action-chip">+ Note Pin</button>
-          <button id="btn-test-gps" class="action-chip">Test GPS: Off</button>
+          <div class="map-row">
+            <button id="btn-nearest" class="action-chip gold" title="Go to the nearest uncollected item">Nearest</button>
+            <button id="btn-follow" class="action-chip">Follow: Off</button>
+            <button id="btn-drop-note" class="action-chip">+ Note Pin</button>
+            <button id="btn-test-gps" class="action-chip active hidden" title="Turn off Test GPS">Test GPS: tap map ✕</button>
+          </div>
+          <!-- What the map shows -->
+          <div class="map-row">
+            <button id="btn-filters" class="pill-btn" title="Category Filters">
+              <span>Filters</span>
+              <span class="badge" id="active-filter-badge">All</span>
+            </button>
+            <button id="btn-hide-done" class="pill-btn toggle-btn" title="Hide Completed Items">
+              Hide Done
+            </button>
+            <button id="btn-spoiler-free" class="pill-btn toggle-btn" title="Spoiler-Free Mode">
+              Spoiler-Free
+            </button>
+          </div>
         </div>
 
         <!-- Filter Drawer -->
@@ -460,6 +465,13 @@
                 <div class="muted" style="font-size:12px;">Unlock spawning any TOTK weapon, bow, shield, or material into Item Sharing.</div>
               </div>
               <input id="toggle-cheater" type="checkbox" class="toggle-checkbox" />
+            </label>
+            <label class="setting-toggle-row" style="margin-top:12px;">
+              <div>
+                <div style="font-weight:600;color:var(--text);">Test GPS</div>
+                <div class="muted" style="font-size:12px;">Try navigation without a Switch 2: tap the map to place Link there.</div>
+              </div>
+              <input id="toggle-test-gps" type="checkbox" class="toggle-checkbox" />
             </label>
           </div>
 

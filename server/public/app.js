@@ -2152,15 +2152,17 @@
       }
     });
     $("btn-nearest").addEventListener("click", findNearestUncollected);
-    $("btn-test-gps").addEventListener("click", () => {
-      state.testGps = !state.testGps;
-      $("btn-test-gps").classList.toggle("active", state.testGps);
-      $("btn-test-gps").textContent = state.testGps ? "Test GPS: Tap Map" : "Test GPS: Off";
-      if (state.testGps) {
+    const setTestGps = (on) => {
+      state.testGps = on;
+      $("toggle-test-gps").checked = on;
+      $("btn-test-gps").classList.toggle("hidden", !on);
+      if (on) {
         state.player.active = true;
         renderPlayerAndNav();
       }
-    });
+    };
+    $("toggle-test-gps").addEventListener("change", (e) => setTestGps(e.target.checked));
+    $("btn-test-gps").addEventListener("click", () => setTestGps(false));
 
     $("btn-ib-add").addEventListener("click", async () => {
       const mainItem = resolveActorInput($("ib-name").value);
