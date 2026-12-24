@@ -22,7 +22,7 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 
 ---
 
-## Features (v1.2.0)
+## Features (v1.3.0)
 
 - **Zero-Config LAN Pairing:** Tap *Pair Switch 2* in the app and launch TOTK on the same Wi-Fi. The bridge discovers your phone via UDP `:8767`, exchanges a 256-bit token, writes `SD:/kaihen/config/link-notes.ini`, and auto-recovers if your phone's IP changes later.
 - **Live Navigation & Voice GPS:** Real-time Link position (`X, Y, Z`, heading, Sky / Surface / Depths layer) streamed over LAN UDP (`:8766`) onto an interactive map with native Android TTS turn-by-turn guidance (full cardinal directions & elevation).
