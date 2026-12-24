@@ -60,7 +60,21 @@ Link Notes doesn't set up homebrew for you. You need to do these steps yourself 
 
 *(Prefer a desktop browser instead? See [Building & Running the Local Server](docs/building.md#local-python-server-server).)*
 
-### 3. Mods (Optional)
+### 3. Nearest Chests Overlay (Optional)
+An on-screen GPS to chests, on the Switch 2 itself. The app works without it.
+
+**You need the Switch 2 version of Ultrahand.** The downloads on Ultrahand's Releases page are for the original Switch and don't work on Switch 2. For now the Switch 2 version is only available as source, so you have to build it yourself:
+
+| Needed | Tested with | Where |
+| --- | --- | --- |
+| Ultrahand Overlay (the menu) | 2.7.0 development version, commit `a9a035c` | [`nx2-develop` branch](https://github.com/ppkantorski/Ultrahand-Overlay/tree/nx2-develop) |
+| nx-ovlloader (starts overlays) | 2.0.4, Switch 2 build | [`nx2-develop` branch](https://github.com/ppkantorski/nx-ovlloader/tree/nx2-develop#switch-2-kaihen), with install steps |
+
+Both are built with `make ounce` and need [ounce-devkit](https://github.com/ouncebrew/ounce-devkit). Newer versions may work but haven't been tested.
+
+Then copy `nearest-chests.ovl` from the [Releases](https://github.com/thefriendlyhedgehog/link-notes/releases) page to `SD:/switch/.overlays/` and run Ultrahand Reload. More in the [overlay's README](overlay/README.md).
+
+### 4. Mods (Optional)
 Link Notes works without any mods. If you use one of these, its chests appear on the map by themselves. Get each mod from its own page and follow its instructions:
 
 | Mod | Where to get it |

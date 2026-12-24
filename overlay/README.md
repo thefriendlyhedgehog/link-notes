@@ -42,6 +42,15 @@ python3 overlay/tests/test_overlay.py /path/to/jksv-backups
 
 ## Install
 
+**You need the Switch 2 version of Ultrahand.** The downloads on Ultrahand's Releases page are for the original Switch and don't work on Switch 2. For now the Switch 2 version is only available as source, so you have to build it yourself:
+
+| Needed | Tested with | Where |
+| --- | --- | --- |
+| Ultrahand Overlay (the menu) | 2.7.0 development version, commit `a9a035c` | [`nx2-develop` branch](https://github.com/ppkantorski/Ultrahand-Overlay/tree/nx2-develop) |
+| nx-ovlloader (starts overlays) | 2.0.4, Switch 2 build | [`nx2-develop` branch](https://github.com/ppkantorski/nx-ovlloader/tree/nx2-develop#switch-2-kaihen), with install steps |
+
+Both are built with `make ounce` and need [ounce-devkit](https://github.com/ouncebrew/ounce-devkit). Newer versions may work but haven't been tested.
+
 1. Back up `SD:/kaihen/contents/0400f2c0115b6000/exefs/subsdk2`, then replace it with `bridge/dist/subsdk2`.
 2. Copy `nearest-chests.ovl` to `SD:/switch/.overlays/`. Nothing goes in `/kaihen/plugins`.
 3. Start TOTK, load your save and save once.
