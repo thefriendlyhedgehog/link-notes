@@ -14,7 +14,7 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 ### Tablet / Unfolded View
 | Live Map & Mod Chests | Filters & Detected Mods |
 | :---: | :---: |
-| <img src="docs/screenshots/unfolded-map.png" alt="Live map with a mod outfit chest selected" width="420" /> | <img src="docs/screenshots/unfolded-mods.png" alt="Map filters with detected mods" width="420" /> |
+| <img src="docs/screenshots/unfolded-map.png" alt="Live map with a mod treasure chest selected" width="420" /> | <img src="docs/screenshots/unfolded-mods.png" alt="Map filters with detected mods" width="420" /> |
 
 | Play Data & Medals | Home Launcher |
 | :---: | :---: |
