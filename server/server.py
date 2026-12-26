@@ -36,6 +36,9 @@ NOTES_PATH = DATA_DIR / "notes.json"
 NOTES_AUDIO_DIR = DATA_DIR / "notes_audio"
 NOTE_AUDIO_TYPES = ("audio/webm", "audio/ogg", "audio/mp4")
 NOTE_AUDIO_MAX = 8 * 1024 * 1024
+MAX_BODY = 64 * 1024 * 1024
+MAX_BODY_UNPAIRED = 64 * 1024
+MAX_DOWNLOAD = 8 * 1024 * 1024
 ITEMBOX_PATH = DATA_DIR / "itembox.json"
 AUTOBUILDS_PATH = DATA_DIR / "autobuilds.json"
 AUTOBUILDS_BIN_DIR = DATA_DIR / "autobuilds"
@@ -108,9 +111,15 @@ def _read_json_list(path: Path) -> list[dict[str, Any]]:
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except (OSError, ValueError):
+        if isinstance(data, list):
+            return data
+    except OSError:
         return []
+    except ValueError:
+        pass
+    # Keep the unreadable file: the next change would otherwise overwrite it with an empty list.
+    path.replace(path.with_name(path.name + ".bad"))
+    return []
 
 
 def _write_json_list(path: Path, data: list[dict[str, Any]]) -> None:
@@ -173,6 +182,23 @@ def _infer_item_category(item_id: str) -> str:
     if item_id.startswith("Armor_"):
         return "Armor"
     return "Material"
+
+
+def _finite(val: Any) -> float:
+    """NaN and infinity would make every later answer unreadable for the browser."""
+    num = float(val)
+    if not math.isfinite(num):
+        raise ValueError("not a number")
+    return num
+
+
+def _store_bytes(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_bytes(data)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _sanitize_tsv_field(val: Any, max_len: int = 63) -> str:
@@ -284,7 +310,7 @@ class AppState:
         else:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             dest = SAVES_DIR / f"{stamp}_{safe_name}"
-        dest.write_bytes(raw_bytes)
+        _store_bytes(dest, raw_bytes)
         now_dt = datetime.now(timezone.utc)
         now_iso = now_dt.isoformat()
         with self.lock:
@@ -441,19 +467,17 @@ class AppState:
                     )
                 return dict(self.live)
 
-            x = float(payload.get("x", self.live.get("x", 0.0)))
-            y = float(payload.get("y", self.live.get("y", 150.0)))
-            z = float(payload.get("z", self.live.get("z", 0.0)))
-            fx = float(payload.get("fx", self.live.get("fx", 0.0)))
-            fy = float(payload.get("fy", self.live.get("fy", 0.0)))
-            fz = float(payload.get("fz", self.live.get("fz", -1.0)))
+            x, y, z, fx, fy, fz = (
+                _finite(payload.get(k, self.live.get(k, d)))
+                for k, d in (("x", 0.0), ("y", 150.0), ("z", 0.0), ("fx", 0.0), ("fy", 0.0), ("fz", -1.0))
+            )
 
             layer = payload.get("layer")
             if layer not in ("sky", "surface", "depths"):
-                layer = "sky" if y >= 750 else ("depths" if y < -50 else "surface")
+                layer = save_parser.layer_at(y)
 
             if "heading" in payload and not from_udp:
-                heading = float(payload["heading"]) % 360.0
+                heading = _finite(payload["heading"]) % 360.0
             elif fx != 0.0 or fz != 0.0:
                 heading = (math.degrees(math.atan2(fx, -fz)) + 360.0) % 360.0
             else:
@@ -590,7 +614,10 @@ class AppState:
         def fetch(u: str) -> bytes:
             req = Request(u, headers={"User-Agent": "LinkNotes/1.1"})
             with urlopen(req, timeout=15) as resp:
-                return resp.read()
+                data = resp.read(MAX_DOWNLOAD + 1)
+                if len(data) > MAX_DOWNLOAD:
+                    raise ValueError("That download is too large")
+                return data
 
         cai_url = page_url if ".cai" in page_url.lower() else None
         build_name = "HyruleWorks Build"
@@ -989,6 +1016,7 @@ def pull_totk_save_ftp(host: str, port: int, user: str, password: str) -> tuple[
 
 class NotesHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 30  # a device that stops halfway must not keep a thread forever
 
     def log_message(self, format: str, *args: Any) -> None:
         return
@@ -1010,7 +1038,12 @@ class NotesHandler(BaseHTTPRequestHandler):
         return False
 
     def _is_authorized(self) -> bool:
-        if self.client_address[0] in ("127.0.0.1", "::1"):
+        # A web page open in a browser on this computer also reaches the server from the computer
+        # itself, so the address it asked for must be ours too.
+        host = re.sub(r":\d+$", "", self.headers.get("Host", "").lower())
+        if self.client_address[0] in ("127.0.0.1", "::1") and (
+            host in ("127.0.0.1", "localhost", "[::1]") or host.endswith(".local")
+        ):
             return True
         return self._has_valid_bridge_token() or self._has_valid_cookie()
 
@@ -1073,11 +1106,34 @@ class NotesHandler(BaseHTTPRequestHandler):
             extra_headers=hdrs,
         )
 
-    def _read_body(self) -> bytes:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0 or length > 64 * 1024 * 1024:
-            return b""
-        return self.rfile.read(length)
+    def _refuse(self, status: int, error: str) -> None:
+        self.close_connection = True  # the rest of the request is not read
+        self._send_json(status, {"error": error}, extra_headers=[("Connection", "close")])
+
+    def _from_other_site(self) -> bool:
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return False
+        return re.sub(r"^https?://", "", origin.lower()) != self.headers.get("Host", "").lower()
+
+    def _read_body(self) -> bytes | None:
+        """The request body, or None if it was refused (already answered)."""
+        authorized = self._is_authorized()
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if not 0 <= length <= (MAX_BODY if authorized else MAX_BODY_UNPAIRED):
+            if authorized:
+                self._refuse(413, "Upload is too large")
+            else:
+                self._refuse(401, "Unauthorized — pair this device first")
+            return None
+        body = self.rfile.read(length)
+        if len(body) != length:  # the sender stopped halfway, for example when the game closes its save
+            self._refuse(400, "Upload was cut off")
+            return None
+        return body
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
@@ -1122,11 +1178,12 @@ class NotesHandler(BaseHTTPRequestHandler):
                 live["sharing_rev"] = STATE.sharing_rev
                 rem = STATE.switch_pair_expires - time.time()
                 live["pair_window_sec"] = int(math.ceil(rem)) if rem > 0 else 0
-                self._send_json(200, live)
+            self._send_json(200, live)
             return
         if path == "/api/notes":
             with STATE.lock:
-                self._send_json(200, list(STATE.notes))
+                notes = list(STATE.notes)
+            self._send_json(200, notes)
             return
         if path.startswith("/api/notes/") and path.endswith("/audio"):
             rid = path[len("/api/notes/") : -len("/audio")]
@@ -1140,15 +1197,18 @@ class NotesHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/itembox":
             with STATE.lock:
-                self._send_json(200, [_enrich_itembox_record(it) for it in STATE.itembox])
+                box = [_enrich_itembox_record(it) for it in STATE.itembox]
+            self._send_json(200, box)
             return
         if path == "/api/autobuilds":
             with STATE.lock:
-                self._send_json(200, list(STATE.autobuilds))
+                builds = [dict(ab) for ab in STATE.autobuilds]
+            self._send_json(200, builds)
             return
         if path == "/api/photos":
             with STATE.lock:
-                self._send_json(200, list(STATE.photos))
+                photos = list(STATE.photos)
+            self._send_json(200, photos)
             return
         if path.startswith("/api/photos/") and path.endswith("/image"):
             parts = path.strip("/").split("/")
@@ -1162,7 +1222,8 @@ class NotesHandler(BaseHTTPRequestHandler):
                 return
         if path == "/api/live-flags":
             with STATE.lock:
-                self._send_json(200, dict(STATE.live_flags))
+                flags = dict(STATE.live_flags)
+            self._send_json(200, flags)
             return
         if path == "/api/bridge/status":
             with STATE.lock:
@@ -1202,7 +1263,7 @@ class NotesHandler(BaseHTTPRequestHandler):
 
         rel = "index.html" if path == "/" else path.lstrip("/")
         target = (PUBLIC_DIR / rel).resolve()
-        if not str(target).startswith(str(PUBLIC_DIR.resolve())) or not target.is_file():
+        if not target.is_relative_to(PUBLIC_DIR.resolve()) or not target.is_file():
             self._send_json(404, {"error": "Not found"})
             return
         ctype = (
@@ -1213,8 +1274,18 @@ class NotesHandler(BaseHTTPRequestHandler):
         self._send_bytes(200, target.read_bytes(), ctype)
 
     def do_POST(self) -> None:
-        path = urlparse(self.path).path
+        if self._from_other_site():
+            self._refuse(403, "Request from another site")
+            return
         body = self._read_body()
+        if body is None:
+            return
+        try:
+            self._post(urlparse(self.path).path, body)
+        except (ValueError, TypeError, AttributeError, OverflowError) as exc:
+            self._refuse(400, f"Invalid request: {exc}")
+
+    def _post(self, path: str, body: bytes) -> None:
 
         if path == "/api/pair":
             try:
@@ -1362,7 +1433,9 @@ class NotesHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": f"Invalid JSON: {exc}"})
                 return
             now_iso = datetime.now(timezone.utc).isoformat()
-            rid = str(payload.get("id") or uuid.uuid4().hex[:12])
+            rid = str(payload.get("id") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", rid):
+                rid = uuid.uuid4().hex[:12]
 
             if path == "/api/notes":
                 rec = {
@@ -1370,9 +1443,9 @@ class NotesHandler(BaseHTTPRequestHandler):
                     "title": str(payload.get("title") or "Map Note").strip()[:80],
                     "body": str(payload.get("body") or "").strip()[:500],
                     "tag": str(payload.get("tag") or "Reminder").strip()[:32],
-                    "x": round(float(payload.get("x", 0.0)), 2),
-                    "y": round(float(payload.get("y", 150.0)), 2),
-                    "z": round(float(payload.get("z", 0.0)), 2),
+                    "x": round(_finite(payload.get("x", 0.0)), 2),
+                    "y": round(_finite(payload.get("y", 150.0)), 2),
+                    "z": round(_finite(payload.get("z", 0.0)), 2),
                     "layer": payload.get("layer") if payload.get("layer") in ("sky", "surface", "depths") else "surface",
                     "created_at": now_iso,
                 }
@@ -1436,6 +1509,9 @@ class NotesHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "Unknown API endpoint"})
 
     def do_DELETE(self) -> None:
+        if self._from_other_site():
+            self._refuse(403, "Request from another site")
+            return
         path = urlparse(self.path).path
         if path.startswith("/api/") and not self._is_authorized():
             self._send_json(401, {"error": "Unauthorized — pair this device first"})

@@ -177,6 +177,9 @@ public final class SaveParser {
         return "none";
     }
 
+    /** Surface places go from -105 to 749 m; the Depths start at -132 m (same limits as the bridge). */
+    static String layerAt(double y) { return y >= 750 ? "sky" : (y < -118 ? "depths" : "surface"); }
+
     private static double round1(double v) { return Math.round(v * 10.0) / 10.0; }
     private static double round2(double v) { return Math.round(v * 100.0) / 100.0; }
 
@@ -407,12 +410,14 @@ public final class SaveParser {
         if (guidOffset == null) throw new IllegalArgumentException("SaveTypeHash terminator not found");
 
         Set<Long> guids = new HashSet<>();
-        if (guidOffset > 0 && guidOffset < buf.length) {
-            for (int off = guidOffset; off <= buf.length - 8; off += 8) {
+        if (guidOffset != 0) {
+            boolean complete = false;
+            for (int off = guidOffset; off > 0 && off <= buf.length - 8 && !complete; off += 8) {
                 long g = readU64LE(buf, off);
-                if (g == 0L) break;
-                guids.add(g);
+                if (g == 0L) complete = true;
+                else guids.add(g);
             }
+            if (!complete) throw new IllegalArgumentException("This save file is incomplete");
         }
 
         JSONArray doneIds = new JSONArray();
@@ -523,7 +528,7 @@ public final class SaveParser {
                 po.put("x", round1(x));
                 po.put("y", round1(y));
                 po.put("z", round1(z));
-                po.put("layer", y >= 750 ? "sky" : (y < -50 ? "depths" : "surface"));
+                po.put("layer", layerAt(y));
                 playerObj = po;
             }
         }

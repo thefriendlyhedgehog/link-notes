@@ -26,10 +26,12 @@ import java.io.FileInputStream;
 import java.io.OutputStream;
 
 public final class MainActivity extends Activity {
+    private static final String HOME_URL = "http://127.0.0.1:" + LocalServer.HTTP_PORT + "/";
     private static final int FILE_CHOOSER_REQ = 42;
     private static final int MIC_REQ = 43;
     private PermissionRequest pendingMic;
     private WebView webView;
+    private int loadRetries;
     private ValueCallback<Uri[]> filePathCallback;
     private TextToSpeech tts;
     private volatile boolean ttsReady = false;
@@ -130,7 +132,7 @@ public final class MainActivity extends Activity {
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
         ws.setDatabaseEnabled(true);
-        ws.setAllowFileAccess(true);
+        ws.setAllowFileAccess(false); // everything comes from the local server
         ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
@@ -142,10 +144,21 @@ public final class MainActivity extends Activity {
                 if (u != null && !"127.0.0.1".equals(u.getHost()) && !"localhost".equals(u.getHost())) {
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW, u));
-                        return true;
                     } catch (Exception ignored) {}
+                    return true; // never load another site here
                 }
                 return false;
+            }
+
+            // The page can ask before the server listens, right after the app starts.
+            @Override
+            public void onReceivedError(WebView view, android.webkit.WebResourceRequest request,
+                                        android.webkit.WebResourceError error) {
+                if (request.isForMainFrame() && ++loadRetries <= 20) {
+                    view.postDelayed(() -> {
+                        if (webView != null) webView.loadUrl(HOME_URL);
+                    }, 500);
+                }
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
@@ -187,7 +200,7 @@ public final class MainActivity extends Activity {
         });
 
         setContentView(webView);
-        webView.loadUrl("http://127.0.0.1:" + LocalServer.HTTP_PORT + "/");
+        webView.loadUrl(HOME_URL);
     }
 
     @Override
@@ -207,6 +220,11 @@ public final class MainActivity extends Activity {
             tts.shutdown();
             tts = null;
             ttsReady = false;
+        }
+        if (webView != null) {
+            ((android.view.ViewGroup) webView.getParent()).removeView(webView);
+            webView.destroy();
+            webView = null;
         }
         super.onDestroy();
     }

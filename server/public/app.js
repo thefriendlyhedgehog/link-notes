@@ -167,8 +167,8 @@
         id: `stamp:${stampKey(s)}`, stamp: stampKey(s), bare: true, tag: "In-game stamp",
         title: `${STAMPS[s.icon][0]} Stamp`, body: "", x: s.x, z: s.z, layer: s.layer,
       }));
-    // Stamps have no height, so navigation must not show one.
-    return [...state.notes.map((n) => (n.stamp ? { ...n, y: undefined } : n)), ...stamps];
+    // A tap on the map has no height, and neither has a stamp, so navigation must not show one.
+    return [...state.notes.map((n) => ({ ...n, y: undefined })), ...stamps];
   }
 
   function modDetected(id) {
@@ -483,8 +483,17 @@
   }
 
   let fogShown = "";
+  let notesFog = "off";
   function updateFog() {
     if (!map || !fogLayer) return;
+    // The small maps in the notes list only change when the cover itself does.
+    const cover = state.spoilerFree
+      ? `${regions ? 1 : 0}|${[...openTowers()].sort()}|${openLightroots().map((r) => r.id)}`
+      : "off";
+    if (cover !== notesFog) {
+      notesFog = cover;
+      renderNotesList();
+    }
     let key = "off";
     if (state.spoilerFree) {
       fogCanvas(state.layer);
@@ -495,7 +504,6 @@
     if (key === "off") map.removeLayer(fogLayer);
     else if (map.hasLayer(fogLayer)) fogLayer.redraw();
     else fogLayer.addTo(map);
-    renderNotesList();
   }
   regionsReady.then(() => {
     if (map && state.items.length) renderMapMarkers();
@@ -1009,7 +1017,10 @@
     if (state.followLink && target.layer && state.player.layer && target.layer !== state.player.layer) {
       state.followLink = false;
       const btnFollow = $("btn-follow");
-      if (btnFollow) btnFollow.classList.remove("active");
+      if (btnFollow) {
+        btnFollow.classList.remove("active");
+        btnFollow.textContent = "Follow: Off";
+      }
     }
     if (map) {
       setTimeout(() => {
@@ -1025,8 +1036,12 @@
     renderPlayerAndNav();
   }
 
+  let playerDrawn = "";
   function renderPlayerAndNav() {
-    if (map) {
+    const at = state.player, to = state.navTarget;
+    const key = at.active || state.testGps ? [at.x, at.z, at.heading, to?.x, to?.z].join() : "";
+    if (map && key !== playerDrawn) {
+      playerDrawn = key;
       if (playerMarker) {
         map.removeLayer(playerMarker);
         playerMarker = null;
@@ -1405,6 +1420,8 @@
 
   function renderNotesList() {
     const list = $("notes-list");
+    if (playing && list.contains(playing.button)) stopVoicePlayback();
+    thumbWatcher?.disconnect(); // forget the old small maps
     list.innerHTML = "";
     const notes = allNotes();
     if (!notes.length) {
@@ -1650,13 +1667,14 @@
     }
   }
 
+  async function getJson(url) {
+    const r = await fetch(url, { signal: AbortSignal.timeout?.(10000) });
+    if (!r.ok) throw new Error(`${url}: ${r.status}`);
+    return r.json();
+  }
+
   async function loadSharingData() {
-    const [n, ib, ab, ph] = await Promise.all([
-      fetch("/api/notes").then((r) => r.json()),
-      fetch("/api/itembox").then((r) => r.json()),
-      fetch("/api/autobuilds").then((r) => r.json()),
-      fetch("/api/photos").then((r) => r.json()),
-    ]);
+    const [n, ib, ab, ph] = await Promise.all(["notes", "itembox", "autobuilds", "photos"].map((k) => getJson(`/api/${k}`)));
     state.notes = n;
     state.itembox = ib;
     state.autobuilds = ab;
@@ -1710,7 +1728,7 @@
       const row = document.createElement("div");
       row.className = "check-row" + (done ? " done" : "");
       row.innerHTML = `
-        <input type="checkbox" ${done ? "checked" : ""} aria-label="Toggle ${item.name}" />
+        <input type="checkbox" ${done ? "checked" : ""} aria-label="Toggle ${itemDisplayName(item)}" />
         <div class="check-info">
           <div class="check-name">${itemDisplayName(item)}</div>
           <div class="check-meta">${meta.label} • ${item.layer.toUpperCase()} • X:${item.x.toFixed(0)} Z:${item.z.toFixed(0)}</div>
@@ -1734,6 +1752,50 @@
     }
   }
 
+  /** The line under the app name: when the last save arrived, or for a moment what a refresh found. */
+  function showSaveStatus(note) {
+    const line = $("save-status-line");
+    const sync = state.serverState?.last_sync;
+    clearTimeout(state.saveStatusTimer);
+    if (note) {
+      line.textContent = note;
+      state.saveStatusTimer = setTimeout(showSaveStatus, 4000);
+      return;
+    }
+    line.title = sync?.filename || "";
+    if (!state.serverState?.loaded || !sync?.timestamp) {
+      line.textContent = "No save yet";
+      return;
+    }
+    const at = new Date(sync.timestamp);
+    const today = at.toDateString() === new Date().toDateString();
+    line.textContent = `Synced ${at.toLocaleString([], { ...(today ? {} : { month: "short", day: "numeric" }), hour: "numeric", minute: "2-digit" })}`;
+  }
+
+  /** Load everything again now. New saves come by themselves; this is for when you want to be sure. */
+  async function refresh() {
+    if (!state.serverState) {
+      location.reload(); // the app never finished starting
+      return;
+    }
+    const btn = $("btn-refresh");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.classList.add("busy");
+    const before = state.lastSaveTs;
+    try {
+      const [s] = await Promise.all([getJson("/api/state"), loadSharingData(), new Promise((r) => setTimeout(r, 500))]);
+      applyServerState(s);
+      const live = (s.live?.packet_count || 0) > 0 && Date.now() / 1000 - (s.live.epoch || 0) < 15;
+      showSaveStatus(state.lastSaveTs !== before ? "New save loaded" : live ? "Up to date" : "Up to date • Game off");
+    } catch (_) {
+      showSaveStatus("Refresh failed");
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove("busy");
+    }
+  }
+
   function applyServerState(s) {
     const modKey = (s.mods || []).filter((m) => m.detected).map((m) => m.id).join();
     if (state.actorNamesLoaded && modKey !== state.actorNamesMods) {
@@ -1748,11 +1810,10 @@
     state.discSet = new Set(s.discovered_ids || []);
     state.laterSet = new Set(s.later_ids || []);
     rebuildItems();
-    $("save-status-line").textContent = s.loaded && s.last_sync?.filename
-      ? `Synced: ${s.last_sync.filename}`
-      : "No save loaded • Tap Sync to pull from Switch 2";
+    showSaveStatus();
 
-    if (s.ftp_defaults) {
+    if (s.ftp_defaults && !state.ftpShown) {
+      state.ftpShown = true; // later syncs must not undo what was typed
       $("ftp-host").value = s.ftp_defaults.host;
       $("ftp-port").value = s.ftp_defaults.port;
     }
@@ -1861,7 +1922,7 @@
     }
     const detailSheet = $("detail-sheet");
     if (detailSheet && !detailSheet.classList.contains("hidden")) {
-      detailSheet.classList.add("hidden");
+      closeDetail();
       return true;
     }
     if (state.tabHistory.length > 1) {
@@ -1881,7 +1942,7 @@
       const buf = await file.arrayBuffer();
       const resp = await fetch("/api/upload", {
         method: "POST",
-        headers: { "Content-Type": "application/octet-stream", "X-Filename": file.name },
+        headers: { "Content-Type": "application/octet-stream", "X-Filename": file.name.replace(/[^ -~]/g, "_") },
         body: buf,
       });
       const data = await resp.json();
@@ -1963,6 +2024,7 @@
   function wireEvents() {
     const btnHome = $("btn-home");
     if (btnHome) btnHome.addEventListener("click", () => switchTab("home"));
+    $("btn-refresh").addEventListener("click", refresh);
     const btnSettings = $("btn-settings");
     if (btnSettings) btnSettings.addEventListener("click", () => switchTab("sync"));
     const toggleCheater = $("toggle-cheater");
@@ -2306,6 +2368,7 @@
     const fi = $("file-input");
     fi.addEventListener("change", (ev) => {
       if (ev.target.files[0]) uploadSaveFile(ev.target.files[0]);
+      ev.target.value = ""; // so the same file can be chosen again
     });
     dz.addEventListener("dragover", (ev) => { ev.preventDefault(); dz.classList.add("dragover"); });
     dz.addEventListener("dragleave", () => dz.classList.remove("dragover"));
@@ -2322,7 +2385,15 @@
     populateChecklistSelect();
     wireEvents();
 
-    let [itemsResp, stateResp] = await Promise.all([fetch("/api/items"), fetch("/api/state")]);
+    const load = () => Promise.all([fetch("/api/items"), fetch("/api/state")]);
+    let first = null;
+    for (let i = 0; !first; i++) { // the page can be up before the server listens
+      first = await load().catch((err) => {
+        if (i >= 20) throw err;
+        return new Promise((r) => setTimeout(r, 500));
+      });
+    }
+    let [itemsResp, stateResp] = first;
     if (stateResp.status === 401 || itemsResp.status === 401) {
       const entered = window.prompt("Enter the 6-digit pairing code shown on your Mac (Sync tab -> Pair Phone / Android):");
       if (entered && entered.trim()) {
@@ -2332,7 +2403,7 @@
           body: JSON.stringify({ code: entered.trim() }),
         });
         if (pr.ok) {
-          [itemsResp, stateResp] = await Promise.all([fetch("/api/items"), fetch("/api/state")]);
+          [itemsResp, stateResp] = await load();
         }
       }
     }
@@ -2347,27 +2418,23 @@
     // The mod name takes the region slot, so it shows in details and is searchable.
     state.modItems = (overlay?.items || []).map((it) => ({ ...it, region: modById.get(it.mod).name, color: modById.get(it.mod).color }));
     applyServerState(await stateResp.json());
-    await loadSharingData();
+    await loadSharingData().catch(console.error); // live updates must start anyway
     const onboardEl = $("onboarding-modal");
     if (onboardEl && !localStorage.getItem("zeldaNotesPairedOnce") && !(state.player.packet_count > 0)) {
       onboardEl.classList.remove("hidden");
     }
 
-    setInterval(async () => {
-      if (state.testGps) return;
+    let polling = false;
+    const poll = async () => {
+      // One at a time, and none in the background unless voice guidance is on.
+      if (polling || state.testGps || (document.hidden && !state.voiceOn)) return;
+      polling = true;
       try {
-        const live = await fetch("/api/live").then((r) => r.json());
-        if (live.save_ts && live.save_ts !== state.lastSaveTs) {
-          state.lastSaveTs = live.save_ts;
-          const st = await fetch("/api/state").then((r) => r.json());
-          applyServerState(st);
-        }
+        const live = await getJson("/api/live");
+        if (live.save_ts && live.save_ts !== state.lastSaveTs) applyServerState(await getJson("/api/state"));
         if (live.sharing_rev && live.sharing_rev !== state.lastSharingRev) {
-          const prev = state.lastSharingRev;
+          if (state.lastSharingRev !== null) await loadSharingData();
           state.lastSharingRev = live.sharing_rev;
-          if (prev !== null) {
-            await loadSharingData();
-          }
         }
         if (live.active && live.source !== "save_pos") {
           setPlayerPos(live, false);
@@ -2405,8 +2472,14 @@
           }
         }
         handleLiveMemory(live);
-      } catch (_) {}
-    }, 1000);
+      } catch (_) {
+        // tried again a second later
+      } finally {
+        polling = false;
+      }
+    };
+    setInterval(poll, 1000);
+    document.addEventListener("visibilitychange", poll);
   }
 
   boot().catch(console.error);

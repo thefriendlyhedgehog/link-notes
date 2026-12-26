@@ -51,6 +51,10 @@ public final class LocalServer {
     public static final int HTTP_PORT = 8765;
     public static final int UDP_PORT = 8766;
     public static final int PAIR_BEACON_PORT = 8767;
+    private static final int MAX_BODY = 32 * 1024 * 1024;
+    private static final int MAX_BODY_UNPAIRED = 64 * 1024;
+    private static final int MAX_DOWNLOAD = 8 * 1024 * 1024;
+    private static final int PAIR_ATTEMPTS = 5;
 
     private final Context ctx;
     private final AssetManager assets;
@@ -79,6 +83,7 @@ public final class LocalServer {
     private final Set<String> sessions = new HashSet<>();
     private String pairCode = null;
     private long pairCodeExpiresMs = 0;
+    private int pairAttempts = 0;
     private volatile long switchPairExpiresMs = 0;
     private int sharingRev = 1;
 
@@ -161,7 +166,7 @@ public final class LocalServer {
             File latestSav = new File(savesDir, "latest_progress.sav");
             if (latestSav.isFile()) {
                 try {
-                    applySave(readFileBytes(latestSav), "latest_progress.sav", "cached");
+                    applySave(readFileBytes(latestSav), "latest_progress.sav", "cached", latestSav.lastModified());
                 } catch (Exception e) {
                     Log.w(TAG, "Cached save parse failed", e);
                 }
@@ -209,8 +214,8 @@ public final class LocalServer {
         running = true;
         pool = Executors.newCachedThreadPool();
 
-        pool.execute(this::runUdpLoop);
-        pool.execute(this::runHttpLoop);
+        pool.execute(() -> keepRunning("UDP", this::runUdpLoop));
+        pool.execute(() -> keepRunning("HTTP", this::runHttpLoop));
     }
 
     public synchronized void stop() {
@@ -220,9 +225,26 @@ public final class LocalServer {
         if (pool != null) pool.shutdownNow();
     }
 
-    private void runUdpLoop() {
-        try {
-            udpSocket = new DatagramSocket(UDP_PORT);
+    /** Keeps a listener alive: a network change or a busy port must not end it until the app restarts. */
+    private void keepRunning(String name, java.util.concurrent.Callable<Void> listener) {
+        while (running) {
+            try {
+                listener.call();
+            } catch (Exception e) {
+                if (!running) return;
+                Log.e(TAG, name + " listener stopped, trying again", e);
+            }
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    private Void runUdpLoop() throws IOException {
+        try (DatagramSocket sock = new DatagramSocket(UDP_PORT)) {
+            udpSocket = sock;
             udpSocket.setBroadcast(true);
             byte[] buf = new byte[4096];
             Log.i(TAG, "UDP telemetry listening on :" + UDP_PORT);
@@ -254,22 +276,20 @@ public final class LocalServer {
                     updateLive(obj, true);
                 } catch (Exception ignored) {}
             }
-        } catch (Exception e) {
-            if (running) Log.e(TAG, "UDP loop error", e);
         }
+        return null;
     }
 
-    private void runHttpLoop() {
-        try {
-            httpSocket = new ServerSocket(HTTP_PORT);
+    private Void runHttpLoop() throws IOException {
+        try (ServerSocket sock = new ServerSocket(HTTP_PORT)) {
+            httpSocket = sock;
             Log.i(TAG, "HTTP server listening on :" + HTTP_PORT);
             while (running) {
                 Socket client = httpSocket.accept();
                 pool.execute(() -> handleClient(client));
             }
-        } catch (Exception e) {
-            if (running) Log.e(TAG, "HTTP loop error", e);
         }
+        return null;
     }
 
     private void handleClient(Socket sock) {
@@ -297,36 +317,59 @@ public final class LocalServer {
                     String v = line.substring(c + 1).trim();
                     headers.put(k, v);
                     if ("content-length".equals(k)) {
-                        try { contentLen = Integer.parseInt(v); } catch (Exception ignored) {}
+                        try { contentLen = Integer.parseInt(v); } catch (NumberFormatException e) { contentLen = -1; }
                     }
                 }
             }
 
-            byte[] body = new byte[0];
-            if (contentLen > 0 && contentLen <= 32 * 1024 * 1024) {
-                body = readExact(in, contentLen);
+            // A web page open in the phone's browser also reaches this server from the phone itself, so
+            // being local is not enough: the address must be ours, and the page asking must be ours too.
+            String host = headers.getOrDefault("host", "");
+            boolean isLocal = s.getInetAddress() != null && s.getInetAddress().isLoopbackAddress() && isLoopbackHost(host);
+            String origin = headers.get("origin");
+            if (!"GET".equals(method) && origin != null && !origin.replaceFirst("^https?://", "").equalsIgnoreCase(host)) {
+                sendJson(out, 403, "{\"error\":\"Request from another site\"}");
+                return;
             }
-
-            boolean isLocal = s.getInetAddress() != null && s.getInetAddress().isLoopbackAddress();
             boolean authed = isLocal || isAuthorized(headers);
+
+            if (contentLen < 0 || contentLen > (authed ? MAX_BODY : MAX_BODY_UNPAIRED)) {
+                if (authed) sendJson(out, 413, "{\"error\":\"Upload is too large\"}");
+                else sendJson(out, 401, "{\"error\":\"Unauthorized\"}");
+                return;
+            }
+            byte[] body = readExact(in, contentLen);
+            if (body == null) { // the sender stopped halfway, for example when the game closes its save
+                sendJson(out, 400, "{\"error\":\"Upload was cut off\"}");
+                return;
+            }
 
             if ("OPTIONS".equals(method)) {
                 sendResponse(out, 204, "text/plain", new byte[0], null);
                 return;
             }
 
-            if ("GET".equals(method)) {
-                handleGet(path, authed, isLocal, out);
-            } else if ("POST".equals(method)) {
-                handlePost(path, headers, body, authed, isLocal, out);
-            } else if ("DELETE".equals(method)) {
-                handleDelete(path, authed, out);
-            } else {
-                sendJson(out, 405, "{\"error\":\"Method not allowed\"}");
+            try {
+                if ("GET".equals(method)) {
+                    handleGet(path, authed, isLocal, out);
+                } else if ("POST".equals(method)) {
+                    handlePost(path, headers, body, authed, isLocal, out);
+                } else if ("DELETE".equals(method)) {
+                    handleDelete(path, authed, out);
+                } else {
+                    sendJson(out, 405, "{\"error\":\"Method not allowed\"}");
+                }
+            } catch (org.json.JSONException e) {
+                sendJson(out, 400, "{\"error\":\"Invalid request\"}");
             }
         } catch (Exception e) {
             Log.d(TAG, "Client error: " + e.getMessage());
         }
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        String name = host.toLowerCase(Locale.US).replaceFirst(":\\d+$", "");
+        return "127.0.0.1".equals(name) || "localhost".equals(name) || "[::1]".equals(name);
     }
 
     private boolean isAuthorized(Map<String, String> headers) {
@@ -382,7 +425,9 @@ public final class LocalServer {
                 return;
             }
             if ("/api/notes".equals(path)) {
-                synchronized (lock) { sendJson(out, 200, notes.toString()); }
+                String json;
+                synchronized (lock) { json = notes.toString(); }
+                sendJson(out, 200, json);
                 return;
             }
             if (path.startsWith("/api/notes/") && path.endsWith("/audio")) {
@@ -410,11 +455,15 @@ public final class LocalServer {
                 return;
             }
             if ("/api/autobuilds".equals(path)) {
-                synchronized (lock) { sendJson(out, 200, autobuilds.toString()); }
+                String json;
+                synchronized (lock) { json = autobuilds.toString(); }
+                sendJson(out, 200, json);
                 return;
             }
             if ("/api/photos".equals(path)) {
-                synchronized (lock) { sendJson(out, 200, photos.toString()); }
+                String json;
+                synchronized (lock) { json = photos.toString(); }
+                sendJson(out, 200, json);
                 return;
             }
             if (path.startsWith("/api/autobuilds/") && path.endsWith("/thumb")) {
@@ -500,9 +549,11 @@ public final class LocalServer {
                             boolean authed, boolean isLocal, OutputStream out) throws Exception {
         if ("/api/pair".equals(path)) {
             JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
-            String code = req.optString("code", "").trim();
+            String code = req.optString("code", "").replaceAll("[\\s-]", "");
             synchronized (lock) {
-                if (pairCode != null && System.currentTimeMillis() < pairCodeExpiresMs && pairCode.equals(code)) {
+                if (pairCode != null && (System.currentTimeMillis() >= pairCodeExpiresMs || pairAttempts >= PAIR_ATTEMPTS)) pairCode = null;
+                pairAttempts++;
+                if (pairCode != null && constantTimeEq(pairCode, code)) {
                     String sess = randomHex(24);
                     sessions.add(sess);
                     pairCode = null;
@@ -539,8 +590,10 @@ public final class LocalServer {
                 int c = 100000 + new SecureRandom().nextInt(900000);
                 pairCode = String.valueOf(c);
                 pairCodeExpiresMs = System.currentTimeMillis() + 300_000L;
+                pairAttempts = 0;
                 JSONObject res = new JSONObject();
                 res.put("code", pairCode);
+                res.put("formatted", pairCode.substring(0, 3) + "-" + pairCode.substring(3));
                 res.put("expires_in", 300);
                 sendJson(out, 200, res.toString());
             }
@@ -557,7 +610,7 @@ public final class LocalServer {
         if ("/api/upload".equals(path)) {
             String fname = headers.getOrDefault("x-filename", "progress.sav");
             try {
-                applySave(body, fname, "upload");
+                applySave(body, fname, "upload", 0);
                 sendJson(out, 200, buildStateJson(isLocal).toString());
             } catch (Exception e) {
                 JSONObject err = new JSONObject();
@@ -577,7 +630,8 @@ public final class LocalServer {
             rec.put("x", req.optDouble("x", 0.0));
             rec.put("y", req.optDouble("y", 150.0));
             rec.put("z", req.optDouble("z", 0.0));
-            rec.put("layer", req.optString("layer", "surface"));
+            String layer = req.optString("layer", "surface");
+            rec.put("layer", "sky".equals(layer) || "depths".equals(layer) ? layer : "surface");
             rec.put("created_at", nowIso());
             String stamp = req.optString("stamp", "");
             if (!stamp.isEmpty()) rec.put("stamp", stamp.substring(0, Math.min(64, stamp.length())));
@@ -601,6 +655,7 @@ public final class LocalServer {
             }
             synchronized (lock) {
                 notes = prepend(notes, rec);
+                sharingRev++;
                 writeJsonArrayFile(new File(dataDir, "notes.json"), notes);
             }
             sendJson(out, 200, rec.toString());
@@ -675,6 +730,7 @@ public final class LocalServer {
             rec.put("name", req.optString("name", "Autobuild"));
             rec.put("cost", req.optInt("cost", 0));
             rec.put("notes", req.optString("notes", ""));
+            rec.put("parts", req.optString("parts", ""));
             rec.put("will_receive", false);
             rec.put("has_blob", false);
             rec.put("has_thumb", false);
@@ -768,6 +824,7 @@ public final class LocalServer {
             String id = path.substring("/api/notes/".length());
             synchronized (lock) {
                 notes = removeById(notes, id);
+                sharingRev++;
                 writeJsonArrayFile(new File(dataDir, "notes.json"), notes);
             }
             new File(new File(dataDir, "notes_audio"), sanitizeId(id)).delete();
@@ -793,6 +850,7 @@ public final class LocalServer {
             }
             new File(autobuildsDir, id + ".bin").delete();
             new File(autobuildsDir, id + ".jpg").delete();
+            new File(autobuildsDir, id + ".png").delete();
             sendJson(out, 200, "{\"ok\":true}");
             return;
         }
@@ -816,7 +874,7 @@ public final class LocalServer {
         double epoch = System.currentTimeMillis() / 1000.0;
         String ptype = payload.optString("type", "pos");
         synchronized (lock) {
-            if ("memory".equals(ptype) || (fromUdp && ("save_flags".equals(ptype) || "ugc".equals(ptype)))) {
+            if ("memory".equals(ptype) || (fromUdp && ("flags".equals(ptype) || "save_flags".equals(ptype) || "ugc".equals(ptype)))) {
                 if (fromUdp) live.put("packet_count", live.optInt("packet_count", 0) + 1);
                 live.put("ts", now);
                 live.put("epoch", epoch);
@@ -833,7 +891,7 @@ public final class LocalServer {
                 } else {
                     live.put("last_event", ptype);
                 }
-                return new JSONObject(live.toString());
+                return fromUdp ? null : new JSONObject(live.toString());
             }
 
             double x = payload.optDouble("x", live.optDouble("x", 0.0));
@@ -842,9 +900,10 @@ public final class LocalServer {
             double fx = payload.optDouble("fx", live.optDouble("fx", 0.0));
             double fy = payload.optDouble("fy", live.optDouble("fy", 0.0));
             double fz = payload.optDouble("fz", live.optDouble("fz", -1.0));
+            if (!Double.isFinite(x + y + z + fx + fy + fz)) throw new org.json.JSONException("not a number");
             String layer = payload.optString("layer", "");
             if (!"sky".equals(layer) && !"surface".equals(layer) && !"depths".equals(layer)) {
-                layer = y >= 750 ? "sky" : (y < -50 ? "depths" : "surface");
+                layer = SaveParser.layerAt(y);
             }
             double heading;
             if (payload.has("heading") && !fromUdp) {
@@ -868,16 +927,17 @@ public final class LocalServer {
             live.put("source", fromUdp ? "switch2_udp" : payload.optString("source", "manual"));
             if (fromUdp) live.put("packet_count", live.optInt("packet_count", 0) + 1);
             if (fromUdp) live.put("last_event", ptype);
-            return new JSONObject(live.toString());
+            return fromUdp ? null : new JSONObject(live.toString());
         }
     }
 
-    private void applySave(byte[] rawBytes, String filename, String source) throws Exception {
+    /** storedAt: when the save was stored, or 0 for a new one, which is kept for the next start. */
+    private void applySave(byte[] rawBytes, String filename, String source, long storedAt) throws Exception {
         JSONObject parsed = SaveParser.parseSaveBytes(rawBytes, itemsArray, modsOverlay);
-        writeFileBytes(new File(savesDir, "latest_progress.sav"), rawBytes);
+        if (storedAt == 0) writeFileBytes(new File(savesDir, "latest_progress.sav"), rawBytes);
         synchronized (lock) {
             summary = parsed;
-            lastSync.put("timestamp", nowIso());
+            lastSync.put("timestamp", storedAt == 0 ? nowIso() : iso(new Date(storedAt)));
             lastSync.put("source", source);
             lastSync.put("filename", filename);
             if (!live.optBoolean("active", false) && !parsed.isNull("player")) {
@@ -1002,7 +1062,7 @@ public final class LocalServer {
         if (body.length < 40 || body[0] != 'Z' || body[1] != 'C' || body[2] != 'M' || body[3] != 'B') return null;
         int bodySize = u32le(body, 4);
         int thumbSize = u32le(body, 8);
-        if (bodySize <= 0 || thumbSize < 0 || 40 + bodySize + thumbSize > body.length) return null;
+        if (bodySize <= 0 || thumbSize < 0 || 40L + bodySize + thumbSize > body.length) return null;
 
         int cpx = u32le(body, 16), cpy = u32le(body, 20), cpz = u32le(body, 24);
         int cax = u32le(body, 28), cay = u32le(body, 32), caz = u32le(body, 36);
@@ -1064,7 +1124,10 @@ public final class LocalServer {
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
-            while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+            while ((n = is.read(buf)) > 0) {
+                baos.write(buf, 0, n);
+                if (baos.size() > MAX_DOWNLOAD) throw new IOException("That download is too large");
+            }
             return baos.toByteArray();
         } finally {
             conn.disconnect();
@@ -1190,7 +1253,7 @@ public final class LocalServer {
         int width = u32le(body, 8);
         int height = u32le(body, 12);
         int capturedOffset = u32le(body, 16);
-        if (imgLen <= 0 || 20 + imgLen > body.length) return null;
+        if (imgLen <= 0 || 20L + imgLen > body.length) return null;
         byte[] img = new byte[imgLen];
         System.arraycopy(body, 20, img, 0, imgLen);
         boolean isPng = imgLen >= 4 && (img[0] & 0xFF) == 0x89 && img[1] == 'P' && img[2] == 'N' && img[3] == 'G';
@@ -1306,9 +1369,13 @@ public final class LocalServer {
     }
 
     private static String nowIso() {
+        return iso(new Date());
+    }
+
+    private static String iso(Date when) {
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
         sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
-        return sdf.format(new Date());
+        return sdf.format(when);
     }
 
     private void startPairBeacon() {
@@ -1412,8 +1479,16 @@ public final class LocalServer {
     private static void writeFileBytes(File f, byte[] data) throws IOException {
         File p = f.getParentFile();
         if (p != null) p.mkdirs();
-        try (FileOutputStream fos = new FileOutputStream(f)) {
-            fos.write(data);
+        // Written next to it and swapped in, so that a full disk or a stopped app cannot leave half a file.
+        File tmp = File.createTempFile(f.getName(), ".tmp", p);
+        try {
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(data);
+                fos.getFD().sync();
+            }
+            if (!tmp.renameTo(f)) throw new IOException("Could not replace " + f.getName());
+        } finally {
+            tmp.delete();
         }
     }
 
@@ -1422,6 +1497,9 @@ public final class LocalServer {
         try {
             return new JSONArray(new String(readFileBytes(f), StandardCharsets.UTF_8));
         } catch (Exception e) {
+            // Keep the unreadable file: the next change would otherwise overwrite it with an empty list.
+            Log.e(TAG, "Unreadable " + f.getName(), e);
+            f.renameTo(new File(f.getPath() + ".bad"));
             return new JSONArray();
         }
     }
@@ -1429,7 +1507,9 @@ public final class LocalServer {
     private static void writeJsonArrayFile(File f, JSONArray arr) {
         try {
             writeFileBytes(f, arr.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            Log.e(TAG, "Could not store " + f.getName(), e);
+        }
     }
 
     private static String readLine(InputStream in) throws IOException {
@@ -1438,23 +1518,22 @@ public final class LocalServer {
         while ((b = in.read()) != -1) {
             if (b == '\n') break;
             if (b != '\r') baos.write(b);
+            if (baos.size() > 16384) throw new IOException("Header too long");
         }
         if (b == -1 && baos.size() == 0) return null;
         return new String(baos.toByteArray(), StandardCharsets.UTF_8);
     }
 
+    /** Null if the sender stops before everything has arrived. */
     private static byte[] readExact(InputStream in, int len) throws IOException {
         byte[] buf = new byte[len];
         int off = 0;
         while (off < len) {
             int r = in.read(buf, off, len - off);
-            if (r < 0) break;
+            if (r < 0) return null;
             off += r;
         }
-        if (off == len) return buf;
-        byte[] trimmed = new byte[off];
-        System.arraycopy(buf, 0, trimmed, 0, off);
-        return trimmed;
+        return buf;
     }
 
     private static void sendJson(OutputStream out, int code, String json) throws IOException {

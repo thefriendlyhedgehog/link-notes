@@ -146,16 +146,21 @@ def read_table(buf: bytes) -> tuple[dict[int, int], int]:
 
 
 def read_guids(buf: bytes, offset: int) -> set[int]:
-    """Return the set of u64 GUIDs starting at `offset` until 0."""
+    """Return the set of u64 GUIDs starting at `offset` until 0; a save cut off before that is refused."""
     guids: set[int] = set()
-    if not 0 < offset < len(buf):
+    if offset == 0:
         return guids
     for off in range(offset, len(buf) - 7, 8):
         g = struct.unpack_from("<Q", buf, off)[0]
         if g == 0:
-            break
+            return guids
         guids.add(g)
-    return guids
+    raise SaveError("This save file is incomplete")
+
+
+def layer_at(y: float) -> str:
+    """Surface places go from -105 to 749 m; the Depths start at -132 m (same limits as the bridge)."""
+    return "sky" if y >= 750 else ("depths" if y < -118 else "surface")
 
 
 def player_position(buf: bytes, table: dict[int, int]) -> dict[str, Any] | None:
@@ -166,8 +171,7 @@ def player_position(buf: bytes, table: dict[int, int]) -> dict[str, Any] | None:
     x, y, z = struct.unpack_from("<3f", buf, off)
     if not all(abs(v) < 20000 for v in (x, y, z)) or (x, y, z) == (0.0, 0.0, 0.0):
         return None
-    layer = "sky" if y >= 750 else ("depths" if y < -50 else "surface")
-    return {"x": round(x, 1), "y": round(y, 1), "z": round(z, 1), "layer": layer}
+    return {"x": round(x, 1), "y": round(y, 1), "z": round(z, 1), "layer": layer_at(y)}
 
 
 # Stamps the player put on the in-game map: parallel arrays of icon, position and layer.
