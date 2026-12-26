@@ -31,10 +31,9 @@ static int nn_poll(PollFd *p, u64 n, int ms) { return poll((struct pollfd *)p, (
 #define kh_memset memset
 static volatile u32 g_udp_lock, g_http_lock;
 static u32 g_host_ip_be, g_http_fail_streak;
-static u64 g_http_fail_tick;
 static u16 g_http_port;
 static char g_token[68] = "test", g_http_buf[8192];
-static u64 read_cntvct(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC); }
+static __attribute__((unused)) u64 read_cntvct(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC); }
 static void spin_lock(volatile u32 *l) { *l = 1; }
 static void spin_unlock(volatile u32 *l) { *l = 0; }
 static void log_s(const char *s) { (void)s; }
@@ -51,4 +50,5 @@ int main(int argc, char **argv) {
     const u64 t = read_cntvct();
     const int r = http_request_simple("GET", "/", 0, 0, out, sizeof(out));
     printf("%d %u %.2f %s\n", r, g_http_fail_streak, (read_cntvct() - t) / 1e9, out);
+    return 0;
 }
