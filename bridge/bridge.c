@@ -89,6 +89,9 @@ typedef Result (*FnFsRead)(u64 *, FsFileHandle, s64, void *, u64);
 typedef void   (*FnFsClose)(FsFileHandle);
 typedef Result (*FnMountSave)(const char *, const void *);
 typedef void   (*FnUnmount)(const char *);
+typedef Result (*FnCommit)(const char *);
+typedef Result (*FnCreateThread)(void *, void (*)(void *), void *, void *, u64, int);
+typedef void   (*FnStartThread)(void *);
 typedef Result (*FnExtendSave)(const void *, s64, s64);
 typedef Result (*FnGetSaveSize)(s64 *, s64 *, const void *);
 typedef Result (*FnCreateCache)(int, s64, s64);
@@ -179,6 +182,9 @@ static FnFsRead       g_nn_fs_read;
 static FnFsClose      g_nn_fs_close;
 static FnMountSave    g_orig_mount_save;
 static FnUnmount      g_orig_unmount;
+static FnCommit       g_orig_commit;
+static FnCreateThread g_nn_create_thread;
+static FnStartThread  g_nn_start_thread;
 static FnExtendSave   g_orig_extend_save;
 static FnGetSaveSize  g_orig_get_save_size;
 static FnCreateCache  g_orig_create_cache;
@@ -207,10 +213,11 @@ static u32 g_state_pending;       /* overlay state file is older than the save *
 static u32 g_state_checked;
 static LnStateHeader g_state;
 static u64 g_last_sync_scan_tick;
+static u32 g_commit_hooked;       /* the game tells when a save is finished */
+static volatile u32 g_spool_again; /* newly paired: send the last save once more */
 static u64 g_last_send_tick;
 static u64 g_last_pair_tick;
 static u32 g_http_fail_streak;
-static u64 g_http_fail_tick;     /* last failed connection */
 static u64 g_last_overlay_tick;
 static u64 g_tick_freq;
 static u32 g_send_count;
@@ -739,6 +746,7 @@ static int handle_znpair_rx(const char *rx, s64 rlen) {
         g_http_port = new_http;
         for (u32 i = 0; i < sizeof(g_token); i++) g_token[i] = new_tok[i];
         g_http_fail_streak = 0;
+        __atomic_store_n(&g_spool_again, 1u, __ATOMIC_RELEASE);
         save_config_sd();
         log_x("porter: paired host=", g_host_ip_be);
         log_s("\n");
@@ -905,7 +913,6 @@ static int tcp_connect_host(u16 port) {
     if (connect_in_time(fd, &addr) != 0) {
         g_nn_close(fd);
         g_http_fail_streak++;
-        g_http_fail_tick = read_cntvct();
         if (g_http_fail_streak == 1u) {
             log_s("porter: phone not reachable\n");
             flush_log();
@@ -1059,8 +1066,12 @@ static void save_file_path(char *path, u32 cap, int root, int file) {
     path[pp] = 0;
 }
 
-/* Playtime from the (hash, value) table, or 0. Mods can grow the table well past 256 KiB. */
-static u32 read_save_playtime(FsFileHandle fh, s64 fsz) {
+/* Playtime from the (hash, value) table, or 0. Mods can grow the table well past 256 KiB, so the
+ * place where it was found last time (*at) is tried first. */
+static u32 read_save_playtime(FsFileHandle fh, s64 fsz, u32 *at) {
+    u32 hv[2];
+    u64 n = 0;
+    if (*at && (s64)*at + 8 <= fsz && g_nn_fs_read(&n, fh, *at, hv, 8) == 0 && n == 8 && hv[0] == 0xE573F564u) return hv[1];
     for (s64 off = 0; off < fsz; off += sizeof(g_io_buf)) {
         const u64 chunk = (u64)((fsz - off) < (s64)sizeof(g_io_buf) ? (fsz - off) : (s64)sizeof(g_io_buf));
         u64 got = 0;
@@ -1068,7 +1079,10 @@ static u32 read_save_playtime(FsFileHandle fh, s64 fsz) {
         const u32 words = (u32)(got / 4u);
         const u32 *u = (const u32 *)g_io_buf;
         for (u32 i = (off == 0) ? (0x28u / 4u) : 0u; i + 1u < words; i += 2u) {
-            if (u[i] == 0xE573F564u) return u[i + 1u];
+            if (u[i] == 0xE573F564u) {
+                *at = (u32)off + i * 4u;
+                return u[i + 1u];
+            }
             if (u[i] == 0xA3DB7114u) return 0; /* end of table */
         }
     }
@@ -1078,6 +1092,7 @@ static u32 read_save_playtime(FsFileHandle fh, s64 fsz) {
 /* Find the file TOTK wrote last: the one whose playtime changed since the previous scan.
  * On the first scan nothing is known yet, so the longest playtime wins. */
 static void scan_save_files(void) {
+    static u32 at[2]; /* per Save Slot: mods differ between them */
     int root_hit = -1, file_hit = -1;
     u32 best = 0;
     for (int root = 0; root < 2; root++) {
@@ -1089,7 +1104,7 @@ static void scan_save_files(void) {
             s64 fsz = 0;
             u32 pt = 0;
             if (g_nn_fs_size(&fsz, fh) == 0 && fsz > 0x1000 && fsz < 16 * 1024 * 1024) {
-                pt = read_save_playtime(fh, fsz);
+                pt = read_save_playtime(fh, fsz, &at[root]);
             }
             g_nn_fs_close(fh);
             if (!pt || pt == g_seen_playtime[root][file]) continue;
@@ -1174,34 +1189,44 @@ static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
 }
 /* [/save-scan] */
 
-/* After a launch the scan can only guess which file is in play. If the state file already
- * describes a save that has not changed since, it knows better than the guess: keep it. */
-static int overlay_state_is_current(void) {
+static Result bridge_sd_open_read_file(const char *name, u32 *out_file) {
     char path[0x301];
     kh_memset(path, 0, sizeof(path));
-    append_str(path, 0, sizeof(path), LN_STATE_PATH);
-    u32 fh = 0;
+    append_str(path, 0, sizeof(path), name);
+    *out_file = 0;
     const u32 mode = 1; /* Read */
     const KhCmifRequest open = {
         .in = &mode,
         .in_size = sizeof(mode),
         .pointer = path,
         .pointer_size = sizeof(path),
-        .out_handle = &fh,
+        .out_handle = out_file,
     };
-    if (kh_cmif_send(g_sd_fs, 8, &open) || !fh) return 0;
-    const struct { u32 option, pad; u64 offset, size; } rd = {0, 0, 0, sizeof(g_state)};
+    const Result rc = kh_cmif_send(g_sd_fs, 8, &open);
+    return rc ? rc : (*out_file ? 0 : 0xdead0011u);
+}
+
+static int bridge_sd_read_file(u32 fh, u64 offset, void *data, u32 size) {
+    const struct { u32 option, pad; u64 offset, size; } rd = {0, 0, offset, size};
     u64 got = 0;
     const KhCmifRequest r = {
         .in = &rd,
         .in_size = sizeof(rd),
         .out = &got,
         .out_size = sizeof(got),
-        .recv_buffer = {&g_state, sizeof(g_state), 1},
+        .recv_buffer = {data, size, 1},
     };
-    const Result rc = kh_cmif_send(fh, 0, &r);
+    return !kh_cmif_send(fh, 0, &r) && got == size;
+}
+
+/* After a launch the scan can only guess which file is in play. If the state file already
+ * describes a save that has not changed since, it knows better than the guess: keep it. */
+static int overlay_state_is_current(void) {
+    u32 fh = 0;
+    if (bridge_sd_open_read_file(LN_STATE_PATH, &fh)) return 0;
+    const int ok = bridge_sd_read_file(fh, 0, &g_state, sizeof(g_state));
     svc_close_handle(fh);
-    return !rc && got == sizeof(g_state) && g_state.magic == LN_STATE_MAGIC && g_state.version == LN_STATE_VERSION
+    return ok && g_state.magic == LN_STATE_MAGIC && g_state.version == LN_STATE_VERSION
         && g_state.slot < 2u && g_state.file < 6u && g_state.playtime
         && g_seen_playtime[g_state.slot][g_state.file] == g_state.playtime;
 }
@@ -1234,79 +1259,180 @@ static void write_overlay_state(void) {
     g_nn_fs_close(fh);
 }
 
-static void sync_newest_save_http(void) {
-    if (!__atomic_load_n(&g_save_mounted, __ATOMIC_ACQUIRE) || !g_save_mount[0]
-        || !g_nn_fs_open || !g_nn_fs_size || !g_nn_fs_read || !g_nn_fs_close) return;
+/* ---- Save sync ----------------------------------------------------------
+ * The game's save files are only read on the thread that has just finished writing them, so that
+ * neither side gets in the way of the other. That thread makes a copy on the SD card; a thread of
+ * our own sends the copy, and tries again until the phone has confirmed it. */
+/* [spool] */
+static const char *const k_spool_paths[2] = {"/kaihen/config/link-notes-save0.bin", "/kaihen/config/link-notes-save1.bin"};
+static struct { u32 size, playtime; u8 root, file; } g_spool[2];
+static int g_spool_ready = -1;   /* copy the phone does not have yet */
+static int g_spool_reading = -1; /* copy being sent: must not be overwritten */
+static int g_spool_sent = -1;
+static volatile u32 g_spool_lock;
+static u8 g_spool_buf[16384] __attribute__((aligned(16)));
+
+/* Copy the active save to the SD card. Needs g_sync_busy, for g_io_buf. */
+static int spool_store(void) {
+    char path[48];
+    save_file_path(path, sizeof(path), g_active_root, g_active_file);
+    FsFileHandle fh = 0;
+    if (g_nn_fs_open(&fh, path, 1) != 0) return 0;
+
+    spin_lock(&g_spool_lock);
+    const int idx = g_spool_reading == 0 ? 1 : 0;
+    if (g_spool_ready == idx) g_spool_ready = -1;
+    if (g_spool_sent == idx) g_spool_sent = -1;
+    spin_unlock(&g_spool_lock);
+
+    s64 size = 0;
+    u32 out = 0;
+    int ok = g_nn_fs_size(&size, fh) == 0 && size > 0x1000 && size < 16 * 1024 * 1024
+             && !bridge_sd_open_write_file(k_spool_paths[idx], &out);
+    for (s64 off = 0; ok && off < size; off += sizeof(g_io_buf)) {
+        const u64 want = (u64)((size - off) < (s64)sizeof(g_io_buf) ? (size - off) : (s64)sizeof(g_io_buf));
+        u64 got = 0;
+        ok = g_nn_fs_read(&got, fh, off, g_io_buf, want) == 0 && got == want
+             && !kh_sd_write_file(out, (u64)off, g_io_buf, want);
+    }
+    if (out) svc_close_handle(out);
+    g_nn_fs_close(fh);
+    if (!ok) return 0;
+
+    g_spool[idx].size = (u32)size;
+    g_spool[idx].playtime = g_seen_playtime[g_active_root][g_active_file];
+    g_spool[idx].root = (u8)g_active_root;
+    g_spool[idx].file = (u8)g_active_file;
+    spin_lock(&g_spool_lock);
+    g_spool_ready = idx;
+    spin_unlock(&g_spool_lock);
+    return 1;
+}
+
+static int spool_send(int idx) {
+    u32 fh = 0;
+    if (bridge_sd_open_read_file(k_spool_paths[idx], &fh)) return 0;
+    const int sock = tcp_connect_host(g_http_port);
+    int ok = sock >= 0;
+    if (ok) {
+        char hdr[384];
+        char fname[40] = "live_slot_00_save1_progress.sav";
+        fname[11] = (char)('0' + g_spool[idx].file);
+        fname[17] = (char)('1' + g_spool[idx].root);
+        u32 hp = 0;
+        hp = append_str(hdr, hp, sizeof(hdr), "POST /api/upload HTTP/1.1\r\nHost: local\r\nX-Bridge-Token: ");
+        hp = append_str(hdr, hp, sizeof(hdr), g_token);
+        hp = append_str(hdr, hp, sizeof(hdr), "\r\nContent-Type: application/octet-stream\r\nX-Filename: ");
+        hp = append_str(hdr, hp, sizeof(hdr), fname);
+        hp = append_str(hdr, hp, sizeof(hdr), "\r\nContent-Length: ");
+        hp = append_u32(hdr, hp, sizeof(hdr), g_spool[idx].size);
+        hp = append_str(hdr, hp, sizeof(hdr), "\r\nConnection: close\r\n\r\n");
+        ok = tcp_send_all(sock, hdr, hp);
+    }
+    for (u32 off = 0; ok && off < g_spool[idx].size; off += sizeof(g_spool_buf)) {
+        const u32 left = g_spool[idx].size - off;
+        const u32 want = left < sizeof(g_spool_buf) ? left : (u32)sizeof(g_spool_buf);
+        ok = bridge_sd_read_file(fh, off, g_spool_buf, want) && tcp_send_all(sock, g_spool_buf, want);
+    }
+    if (ok) {
+        char rbuf[64];
+        const s64 rlen = g_nn_recv ? g_nn_recv(sock, rbuf, sizeof(rbuf) - 1, 0) : 0;
+        ok = rlen >= 12 && rbuf[9] == '2' && rbuf[10] == '0' && rbuf[11] == '0';
+    }
+    if (sock >= 0) g_nn_close(sock);
+    svc_close_handle(fh);
+    return ok;
+}
+
+/* Send the newest copy if the phone does not have it yet. After a failure: again in 2, 4, 8, 16 and
+ * then every 30 seconds. Waits for the first position packet, because the game must be the one to
+ * start the network. */
+static void spool_step(void) {
+    static u32 fails;
+    static u64 last_fail;
+    if (!g_token[0] || g_sock_fd < 0) return;
+    const u32 secs = fails > 4u ? 30u : (1u << fails);
+    if (fails && (read_cntvct() - last_fail) < (g_tick_freq ? g_tick_freq : 19200000ULL) * secs) return;
+
+    spin_lock(&g_spool_lock);
+    if (__atomic_exchange_n(&g_spool_again, 0u, __ATOMIC_ACQ_REL) && g_spool_ready < 0) g_spool_ready = g_spool_sent;
+    const int idx = g_spool_ready;
+    g_spool_reading = idx;
+    spin_unlock(&g_spool_lock);
+    if (idx < 0) return;
+
+    const int ok = spool_send(idx);
+    spin_lock(&g_spool_lock);
+    g_spool_reading = -1;
+    if (ok) {
+        g_spool_sent = idx;
+        if (g_spool_ready == idx) g_spool_ready = -1; /* otherwise a newer save is already waiting */
+    }
+    spin_unlock(&g_spool_lock);
+
+    if (ok || !fails) {
+        log_x(ok ? "porter: live save synced save slot=" : "porter: save not sent, trying again: save slot=",
+              (u64)g_spool[idx].root + 1u);
+        log_x(" file=", (u64)g_spool[idx].file);
+        log_x(" pt=", g_spool[idx].playtime);
+        log_x(" failed=", fails);
+        log_s("\n");
+        flush_log();
+    }
+    fails = ok ? 0 : fails + 1u;
+    last_fail = read_cntvct();
+}
+/* [/spool] */
+
+static void spool_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        svc_sleep_thread(1000000000); /* 1 s */
+        spool_step();
+    }
+}
+
+static int start_spool_thread(void) {
+    static u8 thread[0x1000] __attribute__((aligned(0x40))); /* nn::os::ThreadType, with room to spare */
+    static u8 stack[0x8000] __attribute__((aligned(0x1000)));
+    static int state;
+    if (!state) {
+        state = -1;
+        /* 24: behind the game's own threads, whose default is 16 */
+        if (g_nn_create_thread && g_nn_start_thread
+            && !g_nn_create_thread(thread, spool_thread, 0, stack, sizeof(stack), 24)) {
+            g_nn_start_thread(thread);
+            state = 1;
+        }
+        log_x("porter: sync thread=", (u64)(state == 1));
+        log_s("\n");
+        flush_log();
+    }
+    return state == 1;
+}
+
+/* The save files are complete and this thread may read them. */
+static void on_save_written(void) {
+    if (!g_save_mount[0] || !g_nn_fs_open || !g_nn_fs_size || !g_nn_fs_read || !g_nn_fs_close) return;
+    spin_lock(&g_sync_busy);
+    if (__atomic_load_n(&g_save_mounted, __ATOMIC_ACQUIRE)) {
+        scan_save_files();
+        write_overlay_state();
+        if (g_sync_pending && g_active_root >= 0 && spool_store()) g_sync_pending = 0;
+    }
+    spin_unlock(&g_sync_busy);
+}
+
+/* The game reported its save data. This says nothing about when the file is written, so it only
+ * counts for a version of the game where the end of a save cannot be seen. */
+static void on_save_report(void) {
     const u64 now = read_cntvct();
     const u64 min_step = g_tick_freq ? (g_tick_freq * 2u) : 38400000ULL;
-    if (g_last_sync_scan_tick && (now - g_last_sync_scan_tick) < min_step) return;
-    if (__atomic_exchange_n(&g_sync_busy, 1u, __ATOMIC_ACQ_REL)) return;
-    if (!__atomic_load_n(&g_save_mounted, __ATOMIC_ACQUIRE) || !g_save_mount[0]) {
-        __atomic_store_n(&g_sync_busy, 0u, __ATOMIC_RELEASE);
-        return;
+    if (!g_commit_hooked && (!g_last_sync_scan_tick || (now - g_last_sync_scan_tick) >= min_step)) {
+        g_last_sync_scan_tick = now;
+        on_save_written();
     }
-    g_last_sync_scan_tick = now;
-
-    scan_save_files();
-    write_overlay_state(); /* first: needs no phone, and connecting to an absent one can block */
-    /* No phone last time: leave it alone for half a minute. */
-    const int wait = g_http_fail_streak && (now - g_http_fail_tick) < (g_tick_freq ? g_tick_freq * 30u : 576000000ULL);
-    if (g_token[0] && g_sync_pending && g_active_root >= 0 && !wait) {
-        /* Connect first, so that the save file is not kept open meanwhile. */
-        const int sock = tcp_connect_host(g_http_port);
-        char path[48];
-        save_file_path(path, sizeof(path), g_active_root, g_active_file);
-        FsFileHandle fh = 0;
-        s64 best_sz = 0;
-        if (sock >= 0 && g_nn_fs_open(&fh, path, 1) == 0) {
-            if (g_nn_fs_size(&best_sz, fh) == 0 && best_sz > 0x1000 && best_sz < 16 * 1024 * 1024) {
-                char hdr[384];
-                char fname[40] = "live_slot_00_save1_progress.sav";
-                fname[11] = (char)('0' + g_active_file);
-                fname[17] = (char)('1' + g_active_root);
-                u32 hp = 0;
-                hp = append_str(hdr, hp, sizeof(hdr), "POST /api/upload HTTP/1.1\r\nHost: local\r\nX-Bridge-Token: ");
-                hp = append_str(hdr, hp, sizeof(hdr), g_token);
-                hp = append_str(hdr, hp, sizeof(hdr), "\r\nContent-Type: application/octet-stream\r\nX-Filename: ");
-                hp = append_str(hdr, hp, sizeof(hdr), fname);
-                hp = append_str(hdr, hp, sizeof(hdr), "\r\nContent-Length: ");
-                hp = append_u32(hdr, hp, sizeof(hdr), (u32)best_sz);
-                hp = append_str(hdr, hp, sizeof(hdr), "\r\nConnection: close\r\n\r\n");
-
-                int ok = tcp_send_all(sock, hdr, hp);
-                for (s64 off = 0; ok && off < best_sz; off += sizeof(g_io_buf)) {
-                    if (!__atomic_load_n(&g_save_mounted, __ATOMIC_ACQUIRE)) { /* the game is waiting to unmount */
-                        ok = 0;
-                        break;
-                    }
-                    const u64 want = (u64)((best_sz - off) < (s64)sizeof(g_io_buf)
-                                               ? (best_sz - off)
-                                               : (s64)sizeof(g_io_buf));
-                    u64 got = 0;
-                    if (g_nn_fs_read(&got, fh, off, g_io_buf, want) != 0 || got != want) {
-                        ok = 0;
-                        break;
-                    }
-                    ok = tcp_send_all(sock, g_io_buf, (u32)got);
-                }
-                if (ok && g_nn_recv) {
-                    char rbuf[64];
-                    const s64 rlen = g_nn_recv(sock, rbuf, sizeof(rbuf) - 1, 0);
-                    if (rlen >= 12 && rbuf[9] == '2' && rbuf[10] == '0' && rbuf[11] == '0') {
-                        g_sync_pending = 0;
-                        log_x("porter: live save synced save slot=", (u64)g_active_root + 1u);
-                        log_x(" file=", (u64)g_active_file);
-                        log_x(" pt=", g_seen_playtime[g_active_root][g_active_file]);
-                        log_s("\n");
-                        flush_log();
-                    }
-                }
-            }
-            g_nn_fs_close(fh);
-        }
-        if (sock >= 0) g_nn_close(sock);
-    }
-    __atomic_store_n(&g_sync_busy, 0u, __ATOMIC_RELEASE);
+    if (!start_spool_thread()) spool_step();
 }
 
 /* ---- Hook implementations ----------------------------------------------- */
@@ -1658,7 +1784,7 @@ static u32 hook_send_save_flags(void *self, void *delegate) {
         void (**fn)(void *, void *) = *(void (***)(void *, void *))delegate;
         if (fn && fn[0]) fn[0](delegate, &cb);
         log_once(15u, "porter: sendSaveDataFlagsMessage done\n");
-        sync_newest_save_http();
+        on_save_report();
         return 1u;
     }
     char ping[160];
@@ -1668,7 +1794,7 @@ static u32 hook_send_save_flags(void *self, void *delegate) {
     pos = append_str(ping, pos, sizeof(ping), "\"}");
     ping[pos] = 0;
     send_udp_packet(ping, pos);
-    sync_newest_save_http();
+    on_save_report();
     return 1u;
 }
 
@@ -2180,10 +2306,10 @@ typedef struct {
     void *hook;
 } GotHook;
 
-static void patch_main_got(const GotHook *hooks, u32 count, int log_hits) {
+static u32 patch_main_got(const GotHook *hooks, u32 count, int log_hits) {
     const Module *m = &g_modules[g_main_idx];
     DynInfo d;
-    if (!read_dynamic(m, &d) || !d.jmprel || !d.pltrelsz) return;
+    if (!read_dynamic(m, &d) || !d.jmprel || !d.pltrelsz) return 0;
     const ElfRela *relas = (const ElfRela *)(m->base + d.jmprel);
     const ElfSym *syms = (const ElfSym *)(m->base + d.symtab);
     const char *strs = (const char *)(m->base + d.strtab);
@@ -2211,6 +2337,7 @@ static void patch_main_got(const GotHook *hooks, u32 count, int log_hits) {
         log_s("\n");
         flush_log();
     }
+    return patched;
 }
 
 static void install_porter_hooks(void) {
@@ -2261,7 +2388,16 @@ static Result hook_mount_save(const char *name, const void *uid) {
         log_s(g_save_mount);
         log_s("\n");
         flush_log();
+        on_save_written();
+        start_spool_thread();
     }
+    return rc;
+}
+
+static Result hook_commit(const char *name) {
+    const Result rc = g_orig_commit(name);
+    if (rc == 0 && name && g_save_mount[0] && is_readable((u64)(uintptr_t)name, 1u) && str_eq(name, g_save_mount))
+        on_save_written();
     return rc;
 }
 
@@ -2340,6 +2476,9 @@ void bridge_init(void) {
         g_sdk_idx, "_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE");
     g_orig_unmount = (FnUnmount)find_export_in(
         g_sdk_idx, "_ZN2nn2fs7UnmountEPKc");
+    g_orig_commit = (FnCommit)find_export_in(g_sdk_idx, "_ZN2nn2fs6CommitEPKc");
+    g_nn_create_thread = (FnCreateThread)find_export_in(g_sdk_idx, "_ZN2nn2os12CreateThreadEPNS0_10ThreadTypeEPFvPvES3_S3_mi");
+    g_nn_start_thread = (FnStartThread)find_export_in(g_sdk_idx, "_ZN2nn2os11StartThreadEPNS0_10ThreadTypeE");
     g_orig_extend_save = (FnExtendSave)find_export_in(
         g_sdk_idx, "_ZN2nn2fs14ExtendSaveDataERKNS_7account3UidEll");
     g_orig_get_save_size = (FnGetSaveSize)find_export_in(
@@ -2347,6 +2486,12 @@ void bridge_init(void) {
     g_orig_create_cache = (FnCreateCache)find_export_in(
         g_sdk_idx, "_ZN2nn2fs18CreateCacheStorageEill");
 
+    if (g_orig_commit) {
+        const GotHook commit = {"_ZN2nn2fs6CommitEPKc", (void *)hook_commit};
+        g_commit_hooked = patch_main_got(&commit, 1, 0) != 0;
+        log_x("porter: save commit seen=", g_commit_hooked);
+        log_s("\n");
+    }
     if (g_orig_load_module) {
         GotHook boot_hooks[8];
         u32 n_boot = 0;

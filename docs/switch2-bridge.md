@@ -6,7 +6,8 @@ The Switch 2 component ([`bridge/bridge.c`](../bridge/bridge.c) → `subsdk2`) i
 On launch, `bridge_init()` locates `main` and `sdk` in memory, reads `SD:/kaihen/config/link-notes.ini` (falling back to legacy `zelda-notes.ini` if present), and patches `main`'s Global Offset Table (GOT):
 
 - **`nn::account::EnsureNetworkServiceAccountAvailable`** — returns success immediately so TOTK unlocks its in-game **ZELDA NOTES** menu offline without Nintendo Account sign-in.
-- **`nn::fs::MountSaveData`** — captures the `"save"` mount so the bridge can read `progress.sav` whenever TOTK saves. It checks Save Slot 1 (mount root) and Save Slot 2 (`01/`) and syncs the file whose playtime changed last.
+- **`nn::fs::MountSaveData`** — captures the `"save"` mount.
+- **`nn::fs::Commit`** — the game has finished writing a save. On that same thread the bridge copies `progress.sav` to the SD card (`/kaihen/config/link-notes-save0.bin` or `save1.bin`); a thread of its own sends the copy and tries again until the phone has confirmed it. It checks Save Slot 1 (mount root) and Save Slot 2 (`01/`) and syncs the file whose playtime changed last.
 - **`nn::ro::LoadModule`** — intercepts the moment TOTK dynamically loads `libPorterDll` (Nintendo's Zelda Notes NRO module) and installs the `porter::global::*` hooks.
 
 ## 2. Redirecting `libPorterDll` Over LAN
@@ -16,7 +17,7 @@ Once `libPorterDll` loads, all cloud calls are redirected to the local Link Note
 | --- | --- | --- |
 | Auth & Session | `Initialize`, `Connect`, `IsAuthorized`, `GetCredentials` | Local (offline) |
 | Live Telemetry | `SendConcierge` (Link `X, Y, Z`, heading, Sky / Surface / Depths) | UDP `:8766` |
-| Save & Flag Sync | `SendSaveFlags`, `sync_newest_save_http()` (`progress.sav`) | HTTP `:8765` |
+| Save Sync | `nn::fs::Commit`, `spool_store()`, `spool_step()` (`progress.sav`) | HTTP `:8765` |
 | Item Box | `InsertItem`, `WithdrawItem` | HTTP `:8765` |
 | Autobuild Sharing | `CreateCombine`, `GetCombine` (schematics + thumbnails) | HTTP `:8765` |
 | Photo Studio | `CreatePhoto` (in-game album exports) | HTTP `:8765` |
