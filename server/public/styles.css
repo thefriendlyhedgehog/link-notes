@@ -1652,6 +1652,10 @@ html, body {
   cursor: pointer;
 }
 
+#quest-page {
+  scroll-margin-top: 12px;
+}
+
 .quest-title {
   margin-top: 14px;
   font-size: 18px;
