@@ -936,13 +936,15 @@ html, body {
 /* Subtabs */
 .subtabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   margin-bottom: 14px;
 }
 
 .subtab-btn {
-  padding: 9px 12px;
+  padding: 9px 4px;
+  font-size: 12.5px;
+  white-space: nowrap;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--panel);
@@ -1202,6 +1204,10 @@ html, body {
   color: var(--text);
   padding: 9px 10px;
   font-size: 13px;
+}
+
+#quest-search {
+  grid-column: 1 / -1;
 }
 
 .checklist-summary {
@@ -1553,4 +1559,165 @@ html, body {
   width: 16px;
   height: 16px;
   fill: #f2d58b;
+}
+
+.stamp-pin.quest {
+  border-color: var(--cyan);
+}
+
+.stamp-pin.quest svg {
+  fill: var(--cyan);
+}
+
+.check-row .badge {
+  white-space: nowrap;
+}
+
+.small-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.small-btn.following {
+  color: var(--cyan);
+  border-color: var(--cyan);
+}
+
+/* The goal being followed */
+.near-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.near-kinds .small-btn {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.near-kinds .small-btn.on {
+  color: var(--cyan);
+  border-color: var(--cyan);
+  text-decoration: none;
+}
+
+.goal-card {
+  width: 100%;
+  max-width: 660px;
+  box-sizing: border-box;
+  border-color: var(--cyan);
+}
+
+.goal-card,
+.near-row {
+  flex-wrap: wrap;
+}
+
+.goal-card .check-info,
+.near-row .check-info {
+  flex: 1 1 100%;
+}
+
+@media (min-width: 600px) {
+  .goal-card .check-info,
+  .near-row .check-info {
+    flex: 1 1 0;
+  }
+}
+
+.goal-card.hidden {
+  display: none;
+}
+
+.page-pad .goal-card {
+  max-width: none;
+  margin-bottom: 14px;
+}
+
+.goal-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--cyan);
+}
+
+.goal-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.quest-link {
+  cursor: pointer;
+}
+
+.quest-title {
+  margin-top: 14px;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.quest-step {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  margin: 10px 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.quest-step.now {
+  border-color: var(--cyan);
+}
+
+.quest-step.past {
+  opacity: 0.6;
+}
+
+.quest-dot {
+  flex: 0 0 24px;
+  height: 24px;
+  line-height: 24px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 50%;
+  background: var(--panel-2);
+  color: var(--gold-bright);
+}
+
+.quest-text {
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.quest-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.quest-part {
+  margin-top: 18px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.quest-part-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.quest-finished {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--muted);
 }

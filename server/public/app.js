@@ -70,6 +70,8 @@
     { id: "vm_dep_03", name: "Construct Factory", layer: "depths", x: 869, z: 2174 },
   ];
 
+  const NEAR_TITLES = ["What's Closest", "Closest Outfits", "Closest Weapons & Shields", "Closest Old Maps", "Closest Sage's Wills", "Closest Other Chests", "Closest Chests", "Closest Koroks", "Closest Addison Signs"];
+
   const state = {
     items: [],
     stockItems: [],
@@ -91,6 +93,7 @@
     layer: localStorage.getItem("zeldaNotesLayer") || "surface",
     hideDone: localStorage.getItem("zeldaNotesHideDone") === "1",
     spoilerFree: localStorage.getItem("zeldaNotesSpoilerFree") === "1",
+    showQuests: localStorage.getItem("zeldaNotesQuests") !== "0",
     followLink: false,
     dropNoteMode: false,
     pendingNoteCoords: null,
@@ -98,6 +101,11 @@
     activeCats: loadActiveCats(),
     selectedItem: null,
     selectedNote: null,
+    nearOff: new Set(JSON.parse(localStorage.getItem("zeldaNotesNearOff") || "[]")), // kinds that "What's Closest" leaves out
+    skips: new Set(JSON.parse(localStorage.getItem("zeldaNotesSkips") || "[]").filter((k) => /^[0-9a-f]{16}$/.test(k))),
+    choice: JSON.parse(localStorage.getItem("zeldaNotesChoice") || '{"rev":0,"goal":0,"only":0}'), // the last one shared with the Switch
+    goal: loadGoal(), // what the player follows, see "Following a goal"
+    goalStop: null,
     navTarget: null,
     navArrived: false,
     lastNavBucket: null,
@@ -110,6 +118,9 @@
     testGps: false,
     activeTab: "home",
     tabHistory: ["home"],
+    questGuide: {}, // what to do in each step, by quest id
+    openQuest: null, // the quest whose page is open
+    questAhead: false, // its later steps are shown
     activePhoto: null,
     cheaterMode: localStorage.getItem("zeldaNotesCheater") === "1",
     actorNameToId: new Map(),
@@ -172,6 +183,553 @@
     return [...state.notes.map((n) => ({ ...n, y: undefined })), ...stamps];
   }
 
+  // --- Quests -----------------------------------------------------------------
+  const QUEST_KINDS = { main: "Main Quest", adventure: "Side Adventure", shrine: "Shrine Quest", side: "Side Quest" };
+  const QUEST_PIN = "M12 2.5l3.4 3.7-1.8 9.3h-3.2L8.6 6.2zM12 17l2.4 2.4-2.4 2.4-2.4-2.4z";
+  // Not started yet, but the game would let you.
+  const readyQuests = () => state.serverState?.quests?.ready || [];
+  const questById = (id) => startedQuests().find((q) => q.id === id) || readyQuests().find((q) => q.id === id);
+
+  const startedQuests = () => state.serverState?.quests?.started || [];
+
+  // The places the current step of a quest leads to, nearest to Link first.
+  function questPlaces(q) {
+    // A part that is a quest of its own and under way leads to where that quest is now.
+    const spots = q.at.map((t) => {
+      const own = t.quest && startedQuests().find((x) => x.id === t.quest);
+      return own?.at.length ? { ...t, ...own.at[0], name: t.name, when: `Under way: ${own.name}`, own: own.id } : t;
+    });
+    const places = spots.map((t, i) => ({
+      ...t, y: t.y || undefined, quest: q.id, id: `quest:${q.id}:${i}`, title: q.name, tag: QUEST_KINDS[q.kind], starts: q.start ? { who: q.who } : undefined,
+      body: [q.mod ? `From ${q.mod}.` : "", q.start ? howToStart(q) : t.name ? `${q.parts ? "Still to do: " : "Go to "}${[t.name, t.when].filter(Boolean).join(". ")}.` : q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
+    }));
+    return hasPosition() ? places.sort((a, b) => distance2D(state.player, a) - distance2D(state.player, b)) : places;
+  }
+
+  // The named place around a spot, unless spoiler-free mode hides its name.
+  function placeName(spot) {
+    let best = null, bestDist = 400;
+    for (const it of state.items) {
+      if (it.cat !== "location" || it.layer !== spot.layer) continue;
+      const d = distance2D(it, spot);
+      if (d < bestDist) [best, bestDist] = [it, d];
+    }
+    return best && itemDisplayName(best) === best.name ? best.name : "";
+  }
+
+  const noPlace = (q) => (q.start ? "Where it starts isn't known" : "No fixed place for this step");
+  const howToStart = (q) => (!q.at.length ? "You can start this quest, but the app doesn't know where." :
+    [q.who ? `Starts here, with ${q.who}.` : "This quest starts here.", q.at[0].when ? `There from ${q.at[0].when}.` : ""].filter(Boolean).join(" "));
+
+  function questWhere(places, q) {
+    if (!places.length) return noPlace(q);
+    const p = places[0], near = placeName(p);
+    return [
+      p.name ? (q.parts ? `${places.length} left, next ${p.name}` : p.name) : places.length > 1 ? `${places.length} places` : "",
+      p.layer.toUpperCase(),
+      hasPosition() ? `${Math.round(distance2D(state.player, p))} m ${cardinalDir(bearingDeg(state.player, p))}` : `X:${p.x.toFixed(0)} Z:${p.z.toFixed(0)}`,
+      near ? `near ${near}` : "",
+    ].filter(Boolean).join(" • ");
+  }
+
+  function openQuestPage(id) {
+    if (state.openQuest !== id) state.questAhead = false;
+    state.openQuest = id;
+    renderQuests();
+    if (id) $("quest-page").scrollIntoView({ block: "nearest" });
+  }
+
+  // One quest: the step it is on, the ones before it, and the later ones when asked for.
+  function renderQuestPage() {
+    const page = $("quest-page");
+    const q = questById(state.openQuest);
+    page.classList.toggle("hidden", !q);
+    $("quest-overview").classList.toggle("hidden", Boolean(q));
+    page.replaceChildren();
+    if (!q) return;
+    const places = questPlaces(q);
+    const guide = state.questGuide[q.id] || [];
+    const add = (cls, text, parent = page) => {
+      const el = document.createElement("div");
+      el.className = cls;
+      el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    };
+    // The game counts some steps more than once ("3 of 8 given", "1 of 3 done"): those are one step here.
+    const same = (line) => line.replace(/^\d+ of \d+ (given|done)\. /, "");
+    const steps = []; // { from, to, text }, numbered as the game counts
+    for (let n = 1; n <= q.of; n++) {
+      const text = guide[n - 1] || "", last = steps[steps.length - 1];
+      if (text && last && same(last.text) === same(text)) last.to = n;
+      else steps.push({ from: n, to: n, text });
+    }
+    const at = q.done ? steps.length : steps.findIndex((x) => q.step >= x.from && q.step <= x.to);
+
+    page.appendChild(smallButton("‹ All Quests", () => openQuestPage(null)));
+    add("quest-title", q.name);
+    add("check-meta", [QUEST_KINDS[q.kind], q.mod, q.done ? "Complete" : q.start ? "Can start now" : at >= 0 ? `Step ${at + 1} of ${steps.length}` : "Under way"].filter(Boolean).join(" • "));
+
+    const row = (label, text, kind) => {
+      const el = add(`quest-step ${kind}`, "");
+      add("quest-dot", label, el);
+      const info = add("check-info", "", el);
+      if (kind === "now") add("goal-label", q.start ? "TO START" : "NOW", info);
+      add("quest-text", text, info);
+      return info;
+    };
+    if (!q.done) {
+      const now = row(at >= 0 ? String(at + 1) : "•", q.start ? howToStart(q) : guide[q.step - 1] || "No written help for this step yet. Your adventure log in the game says what to do.", "now");
+      add("check-meta", questWhere(places, q), now);
+      const buttons = add("quest-buttons", "", now);
+      if (places.length) buttons.appendChild(smallButton("Map", () => showSpot(questPlaces(q)[0])));
+      buttons.appendChild(followButton({ type: "quest", id: q.id }));
+      // What is left, closest first, then what is done.
+      for (const p of places.filter((x) => x.name)) {
+        const el = add("quest-part-left", "", now);
+        const who = add("check-info", "", el);
+        add("quest-text", p.name, who);
+        add("check-meta", [p.when, hasPosition() ? `${Math.round(distance2D(state.player, p))} m ${cardinalDir(bearingDeg(state.player, p))}` : ""].filter(Boolean).join(" • "), who);
+        el.appendChild(smallButton("Map", () => showSpot(p)));
+      }
+      const finished = (q.parts || []).filter((x) => x.done).map((x) => x.name);
+      if (finished.length) add("quest-finished", `Done: ${finished.join(", ")}`, now);
+      const later = at < 0 ? [] : steps.slice(at + 1);
+      if (later.length && !state.questAhead) {
+        page.appendChild(smallButton(`Show ${later.length} later step${later.length > 1 ? "s" : ""} (spoilers)`, () => {
+          state.questAhead = true;
+          renderQuests();
+        }));
+      } else {
+        later.forEach((x, i) => row(String(at + 2 + i), same(x.text) || "No written help for this step yet.", "later"));
+      }
+    }
+    const past = steps.slice(0, Math.max(at, 0)).filter((x) => x.text);
+    if (past.length) add("quest-part", "Done so far");
+    past.forEach((x) => row("✓", same(x.text), "past"));
+  }
+
+  function renderQuests() {
+    renderQuestPage();
+    const list = $("quest-list");
+    list.innerHTML = "";
+    const all = startedQuests();
+    const total = state.serverState?.quests?.total || 0;
+    const done = all.filter((q) => q.done).length;
+    $("quest-summary").textContent = total ? `${done} of ${total} complete • ${all.length - done} under way • ${readyQuests().length} can start now` : "";
+    const search = $("quest-search").value.trim().toLowerCase();
+    const kind = $("quest-kind").value;
+    const status = $("quest-status").value;
+    const wantDone = status === "done", wantReady = status === "ready";
+    const shown = (wantReady ? readyQuests() : all.filter((q) => q.done === wantDone)).filter((q) => (kind === "all" || q.kind === kind) && q.name.toLowerCase().includes(search));
+    if (total && status === "active" && kind === "all" && !search) {
+      const row = document.createElement("div");
+      row.className = "check-row near-row";
+      row.innerHTML = `
+        <div class="check-info">
+          <div class="check-name">What's Closest</div>
+          <div class="check-meta">Leads you from one to the next on your layer</div>
+          <div class="near-kinds" role="group" aria-label="What to lead to"></div>
+        </div>
+      `;
+      const kinds = row.querySelector(".near-kinds");
+      for (const [kind, label] of Object.entries(NEAR_KINDS)) {
+        const b = smallButton(label, () => setNear(kind, !nearOn(kind)));
+        b.classList.toggle("on", nearOn(kind));
+        b.setAttribute("aria-pressed", String(nearOn(kind)));
+        kinds.appendChild(b);
+      }
+      if (state.skips.size) row.querySelector(".check-info").appendChild(smallButton(`Bring back ${state.skips.size} skipped`, bringBackSkipped));
+      row.appendChild(followButton({ type: "near" }));
+      list.appendChild(row);
+    }
+    if (!shown.length) {
+      list.innerHTML = `<div class="muted">${total ? "No quests match." : "Quests show up here once a save is loaded."}</div>`;
+      return;
+    }
+    const placesOf = new Map(shown.map((q) => [q, questPlaces(q)]));
+    if (wantReady && hasPosition()) { // closest first, the ones without a place last
+      const far = (q) => (placesOf.get(q).length ? distance2D(state.player, placesOf.get(q)[0]) : Infinity);
+      shown.sort((a, b) => (far(a) === far(b) ? 0 : far(a) - far(b)));
+    }
+    for (const q of shown) {
+      const places = placesOf.get(q);
+      const row = document.createElement("div");
+      row.className = "check-row" + (q.done ? " done" : "");
+      row.innerHTML = `
+        <div class="check-info">
+          <div class="check-name">${escapeHtml(q.name)} <span class="badge">${QUEST_KINDS[q.kind]}</span></div>
+          <div class="check-meta">${escapeHtml([q.done ? "Complete" : questWhere(places, q), q.who, q.mod].filter(Boolean).join(" • "))}</div>
+        </div>
+      `;
+      const info = row.querySelector(".check-info");
+      info.classList.add("quest-link");
+      info.setAttribute("role", "button");
+      info.tabIndex = 0;
+      info.addEventListener("click", () => openQuestPage(q.id));
+      info.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") openQuestPage(q.id);
+      });
+      if (places.length) row.appendChild(smallButton("Map", () => showSpot(questPlaces(q)[0]))); // Link may have moved since
+      if (!q.done) row.appendChild(followButton({ type: "quest", id: q.id }));
+      list.appendChild(row);
+    }
+  }
+
+  function smallButton(label, onClick) {
+    const b = document.createElement("button");
+    b.className = "btn-secondary small-btn";
+    b.textContent = label;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  // Opens a quest's place or a chest on the map.
+  function showSpot(spot) {
+    switchTab("nav");
+    setLayer(spot.layer);
+    if (map) map.setView([spot.z, spot.x], 6);
+    if (spot.quest) {
+      openNoteDetail(spot);
+      renderNoteMarkers();
+    } else if (state.itemsById.has(spot.id)) {
+      openItemDetail(spot);
+    }
+  }
+
+  // A new save can move a quest on while its details are open.
+  function refreshOpenQuest() {
+    const open = state.selectedNote;
+    if (!open?.quest) return;
+    const q = questById(open.quest);
+    const places = q ? questPlaces(q) : [];
+    const next = places.find((p) => p.x === open.x && p.z === open.z) || places[0];
+    if (next) openNoteDetail(next);
+    else closeDetail();
+  }
+
+  // --- Following a goal ---------------------------------------------------------
+  // One goal at a time: { type: "quest", id, at? } or { type: "near" }, the closest of the kinds
+  // that are switched on, one after another. It always leads to one
+  // stop, the next place to go, or says why there is none.
+  // Same kinds as the overlay on the Switch.
+  const NEAR_KINDS = {
+    quests: "Quests", koroks: "Koroks", outfits: "Outfits", weapons: "Weapons & Shields",
+    old_map: "Old Maps", sages_will: "Sage's Wills", other: "Other Chests",
+    addison_sign: "Addison Signs",
+  };
+  function nearKind(item) {
+    if (item.cat === "outfit_chest") return "outfits";
+    if (item.cat === "treasure_chest") return item.internal?.startsWith("Weapon_") ? "weapons" : "other";
+    if (item.cat === "hidden_korok" || item.cat === "carry_korok") return "koroks";
+    return ["old_map", "sages_will", "addison_sign"].includes(item.cat) ? item.cat : null;
+  }
+  const nearOn = (kind) => !state.nearOff.has(kind);
+  // `only` of a goal, as in the overlay: 0 what is switched on, 1-5 one kind of chest, 6 all chests, 7 koroks,
+  // 8 Addison's signs.
+  function nearWanted(only) {
+    const all = Object.keys(NEAR_KINDS), chests = all.slice(2, 7);
+    return !only ? all.filter(nearOn) : only === 8 ? ["addison_sign"] : only === 7 ? ["koroks"] : only === 6 ? chests : [chests[only - 1]];
+  }
+
+  function setNear(kind, on) {
+    if (on) state.nearOff.delete(kind);
+    else state.nearOff.add(kind);
+    localStorage.setItem("zeldaNotesNearOff", JSON.stringify([...state.nearOff]));
+    shareChoice({ [on ? "on" : "off"]: 1 << Object.keys(NEAR_KINDS).indexOf(kind) });
+    goalChanged();
+  }
+
+  const hex8 = (n) => (n >>> 0).toString(16).padStart(8, "0");
+
+  // Skipped stops, named as in the overlay: a chest by its guid, a korok by its flag, a place of a
+  // quest by the quest's flag and the step it is on, so it counts again on the next step.
+  function skipKey(spot) {
+    if (spot.quest) {
+      const q = questById(spot.quest);
+      const words = new Uint32Array([q?.now || 0, 0, 0, 0]);
+      new Float32Array(words.buffer).set([spot.x, spot.y || 0, spot.z], 1);
+      return hex8(q?.flag || 0) + hex8(words.reduce((h, w) => Math.imul(h ^ w, 0x01000193), 0x811c9dc5));
+    }
+    const it = state.itemsById.get(spot.chest || spot.id) || spot;
+    return it.guid ? BigInt(it.guid).toString(16).padStart(16, "0") : "4b4f524b" + hex8(it.hash || 0);
+  }
+  const isSkipped = (spot) => state.skips.has(skipKey(spot));
+
+  function saveSkips() {
+    while (state.skips.size > 64) state.skips.delete(state.skips.values().next().value); // the oldest one comes back
+    localStorage.setItem("zeldaNotesSkips", JSON.stringify([...state.skips]));
+  }
+
+  function skipStop() {
+    if (!state.goalStop) return;
+    const key = skipKey(state.goalStop);
+    state.skips.add(key);
+    saveSkips();
+    shareChoice({ skip: key });
+    goalChanged();
+  }
+
+  function bringBackSkipped() {
+    state.skips.clear();
+    saveSkips();
+    shareChoice({ skips: [] });
+    goalChanged();
+  }
+
+  // What is followed, switched on and skipped is the same in the overlay on the Switch: the newest
+  // change counts on both. The phone's server and the bridge pass it on. Only what was changed here is
+  // sent, one change after another; the answer also has what the Switch changed since the last look.
+  let sharing = Promise.resolve(), shares = 0, answered = 0;
+  function shareChoice(change) {
+    const mine = ++shares;
+    sharing = sharing.then(async () => {
+      try {
+        const r = await fetch("/api/choice", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
+        const c = r.ok && await r.json();
+        if (c && mine === shares) takeChoice(c); // else the next answer has both changes
+      } catch (_) {
+        // stays on this phone until the next change
+      } finally {
+        answered = mine;
+      }
+    });
+    return sharing;
+  }
+
+  // Asks for a change made on the Switch, unless something is being changed here at the same time.
+  async function fetchChoice() {
+    const before = shares;
+    if (answered !== before) return;
+    const c = await getJson("/api/choice");
+    if (shares === before) takeChoice(c);
+  }
+
+  // `waiting`: a quest was picked on the Switch that the last save here doesn't have yet.
+  function keepChoice(c) {
+    state.choice = c;
+    localStorage.setItem("zeldaNotesChoice", JSON.stringify({ rev: c.rev, goal: c.goal, only: c.only, waiting: c.waiting }));
+  }
+
+  // Follows what was picked on the Switch; a quest this save doesn't have is looked for again in the next.
+  function followShared() {
+    const c = state.choice;
+    if (!c.waiting) return;
+    const q = c.goal && [...startedQuests(), ...readyQuests()].find((x) => x.flag === c.goal);
+    if (c.goal && !q) return;
+    keepChoice({ ...c, waiting: false });
+    const goal = q ? { type: "quest", id: q.id } : { type: "near", only: c.only };
+    if (sameGoal(goal, state.goal)) return;
+    state.goalStop = null;
+    saveGoal(goal);
+  }
+
+  // What both sides have now.
+  function takeChoice(c) {
+    const was = state.choice;
+    if (c.rev === was.rev) return;
+    // Only a goal that changed starts something here: after Stop on this phone it stays stopped.
+    keepChoice({ ...c, waiting: c.goal !== was.goal || c.only !== was.only || Boolean(was.waiting) });
+    state.nearOff = new Set(Object.keys(NEAR_KINDS).filter((_, i) => !((c.kinds >> i) & 1)));
+    localStorage.setItem("zeldaNotesNearOff", JSON.stringify([...state.nearOff]));
+    state.skips = new Set(c.skips);
+    saveSkips();
+    followShared();
+    goalChanged();
+  }
+
+  function goalChanged() {
+    if (state.goal) {
+      updateGoal();
+      renderPlayerAndNav();
+      renderNoteMarkers();
+    }
+    renderQuests();
+  }
+
+  const CLEARLY_CLOSER = 0.85; // another place takes over only when it is this much closer
+  const AT_DOOR = 12; // metres from a cave's entrance that count as going in
+
+  function loadGoal() {
+    try {
+      const g = JSON.parse(localStorage.getItem("zeldaNotesGoal") || "null");
+      if (g?.type === "chests") return { type: "near" }; // what it was called before
+      return (g?.type === "near" && (g.only ?? 0) in NEAR_TITLES) || (g?.type === "quest" && g.id) ? g : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Live from the Switch, or else where Link stood at the last save.
+  const hasPosition = () => state.player.active || state.testGps || state.player.source === "save_pos";
+
+  const sameGoal = (a, b) => Boolean(a && b) && a.type === b.type && a.id === b.id && (a.only || 0) === (b.only || 0);
+
+  function distance3D(a, b) {
+    const up = typeof a.y === "number" && typeof b.y === "number" ? a.y - b.y : 0;
+    return Math.hypot(distance2D(a, b), up);
+  }
+
+  // The nearest of some places; stays with the last one until another is clearly closer.
+  function nearestStop(places, last) {
+    if (!places.length) return null;
+    if (!hasPosition()) return last || places[0];
+    const far = (p) => distance3D(state.player, p);
+    const best = places.reduce((a, b) => (far(b) < far(a) ? b : a));
+    return last && far(best) > CLEARLY_CLOSER * far(last) ? last : best;
+  }
+
+  // Remembers the cave Link walked into, whichever chest is the stop. The caves' shapes aren't known
+  // here: he counts as inside from its entrance, or a chest in it, until he is well past both.
+  function noteCave() {
+    const near = (place, reach) => distance3D(state.player, place) < reach;
+    const caves = state.items.filter((it) => it.way?.in.length && it.layer === state.player.layer);
+    const doors = (it) => it.way.in.map(([x, y, z]) => ({ x, y, z }));
+    const entered = caves.find((it) => near(it, AT_DOOR) || doors(it).some((d) => near(d, AT_DOOR)));
+    if (entered) state.goalCave = entered.way.name;
+    else if (!caves.some((it) => it.way.name === state.goalCave && doors(it).some((d) => near(d, distance3D(d, it) + 40)))) state.goalCave = null;
+  }
+
+  // Where the goal leads now: { title, line, stop, done }.
+  function goalNow(goal) {
+    const last = state.goalStop;
+    if (goal.type === "quest") {
+      const q = questById(goal.id);
+      const title = q?.name || goal.name || "Quest";
+      if (!q) return { title, line: state.serverState?.loaded ? "Can't be started yet in this save" : "Waiting for a save" };
+      if (q.done) return { title, line: "Quest complete", done: true };
+      const all = questPlaces(q), places = all.filter((p) => !isSkipped(p));
+      const same = (spot) => spot && places.find((p) => p.x === spot.x && p.z === spot.z);
+      const stop = same(goal.at) || nearestStop(places, same(last));
+      return stop ? { title, stop } : { title, line: all.length ? "Skipped for now" : noPlace(q) };
+    }
+    const title = NEAR_TITLES[goal.only || 0];
+    const wanted = nearWanted(goal.only);
+    if (!hasPosition()) return { title, line: "Waiting for Link's position" };
+    const covered = coveredTest(state.player.layer);
+    if (!wanted.length) return { title, line: "Everything is switched off" };
+    const left = state.items.filter((it) => {
+      const kind = nearKind(it);
+      return wanted.includes(kind) && it.layer === state.player.layer && !isDone(it) && !isLater(it) && !covered(it.x, it.z) && !isSkipped(it);
+    });
+    if (wanted.includes("quests")) {
+      for (const q of startedQuests()) if (!q.done) left.push(...questPlaces(q).filter((p) => !p.own && p.layer === state.player.layer && !isSkipped(p))); // a part that is a quest is listed as that quest
+    }
+    noteCave();
+    const same = (it) => (last.quest ? it.quest === last.quest && it.x === last.x && it.z === last.z : it.id === (last.chest || last.id));
+    const chest = nearestStop(left, last && left.find(same));
+    if (!chest) return { title, line: state.skips.size ? "Nothing left here except what you skipped" : "Nothing left to find here" };
+    if (chest.quest) return { title, stop: chest };
+    const door = wayIn(chest);
+    if (!door) return { title, stop: chest };
+    // Outside its cave: the way in first.
+    return { title, stop: state.goalCave === chest.way.name ? chest : { ...door, chest: chest.id } };
+  }
+
+  // Looks at the goal again after Link moved or a save came in, and moves the navigation along.
+  function updateGoal() {
+    if (!state.goal) return renderGoal(null);
+    const now = goalNow(state.goal);
+    if (now.stop && now.title !== state.goal.name && state.goal.type === "quest") saveGoal({ ...state.goal, name: now.title });
+    const before = state.goalStop;
+    const stop = now.stop || null;
+    const moved = !(before && stop && before.x === stop.x && before.z === stop.z);
+    state.goalStop = stop;
+    state.navTarget = stop;
+    if (moved) {
+      state.navArrived = false;
+      state.lastNavBucket = null;
+      state.lastNavLayerWarn = null;
+      if (before) speakGuidance(stop ? `Next stop: ${spotName(stop)}` : `${now.title}: ${now.line}`, true);
+    }
+    renderGoal(now);
+  }
+
+  const spotName = (spot) => (spot.cat ? itemDisplayName(spot) : spot.name || spot.title);
+
+  function saveGoal(goal) {
+    state.goal = goal;
+    if (goal) localStorage.setItem("zeldaNotesGoal", JSON.stringify(goal));
+    else localStorage.removeItem("zeldaNotesGoal");
+  }
+
+  function follow(goal) {
+    state.goalStop = null;
+    const change = { goal: goal.type === "quest" ? questById(goal.id)?.flag || 0 : 0, only: goal.only || 0 };
+    keepChoice({ ...state.choice, ...change, waiting: false });
+    if (goal.type === "quest") { // picked by hand: its skipped places count again
+      change.unskip = hex8(change.goal);
+      for (const key of [...state.skips]) if (key.startsWith(change.unskip)) state.skips.delete(key);
+      saveSkips();
+    }
+    saveGoal(goal);
+    shareChoice(change);
+    updateGoal();
+    if (state.goalStop) startNavigation(state.goalStop, true);
+    else renderPlayerAndNav();
+    renderQuests();
+    renderNoteMarkers();
+  }
+
+  function stopFollowing() {
+    if (!state.goal) return;
+    keepChoice({ ...state.choice, waiting: false });
+    saveGoal(null);
+    state.goalStop = null;
+    state.navTarget = null;
+    renderGoal(null);
+    renderPlayerAndNav();
+    renderQuests();
+    renderNoteMarkers();
+  }
+
+  const followsSpot = (spot) => state.goal?.id === spot.quest && state.goalStop?.x === spot.x && state.goalStop?.z === spot.z;
+
+  function followButton(goal) {
+    const on = sameGoal(goal, state.goal);
+    const b = smallButton(on ? "Following" : "Follow", () => (on ? stopFollowing() : follow(goal)));
+    b.classList.toggle("following", on);
+    b.title = on ? "Stop following" : "Follow this until you stop it";
+    return b;
+  }
+
+  // The Following card on Home and above the lists. Drawn again only when it changes.
+  let goalDrawn = "";
+  function renderGoal(now) {
+    const stop = now?.stop;
+    const lines = [];
+    if (stop) {
+      const near = stop.quest ? placeName(stop) : "";
+      if (stop.quest && state.goal?.type === "near") lines.push(`Quest: ${stop.title}`);
+      lines.push(stop.starts ? `Starts ${near ? `near ${near}` : "here"}${stop.starts.who ? `, with ${stop.starts.who}` : ""}${stop.when ? `. ${stop.when}` : ""}` : stop.name && stop.quest ? `Next stop: ${[stop.name, stop.when].filter(Boolean).join(". ")}` : near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
+      lines.push([
+        hasPosition() ? `${Math.round(distance2D(state.player, stop))} m ${cardinalDir(bearingDeg(state.player, stop))}` : "",
+        { sky: "in the Sky", surface: "on the Surface", depths: "in the Depths" }[stop.layer],
+      ].filter(Boolean).join(", "));
+    } else if (now) {
+      lines.push(now.line);
+    }
+    const key = now ? JSON.stringify([now.title, lines, now.done]) : "";
+    if (key === goalDrawn) return;
+    goalDrawn = key;
+    document.querySelectorAll(".goal-card").forEach((card) => {
+      card.classList.toggle("hidden", !now);
+      card.replaceChildren();
+      if (!now) return;
+      const info = document.createElement("div");
+      info.className = "check-info";
+      info.innerHTML = `<div class="goal-label">${now.done ? "FINISHED" : "FOLLOWING"}</div>
+        <div class="goal-title">${escapeHtml(now.title)}</div>
+        ${lines.map((l) => `<div class="check-meta">${escapeHtml(l)}</div>`).join("")}`;
+      card.appendChild(info);
+      if (stop) {
+        card.appendChild(smallButton("Map", () => state.goalStop && showSpot(state.goalStop)));
+        card.appendChild(smallButton("Skip", skipStop));
+      }
+      card.appendChild(smallButton(now.done ? "OK" : "Stop", stopFollowing));
+    });
+  }
+
   function modDetected(id) {
     return Boolean((state.serverState?.mods || []).find((m) => m.id === id)?.detected);
   }
@@ -201,6 +759,10 @@
 
   function saveOverrides() {
     localStorage.setItem("zeldaNotesOverrides", JSON.stringify(state.overrides));
+    if (state.goal) { // a chest ticked off by hand is not the next stop any more
+      updateGoal();
+      renderPlayerAndNav();
+    }
   }
 
   function formatPlaytime(sec) {
@@ -897,12 +1459,18 @@
     if (!map || !noteLayerGroup) return;
     noteLayerGroup.clearLayers();
     const q = state.search.trim().toLowerCase();
-    for (const n of allNotes()) {
+    // Switched off in the filters, the quest you opened or follow still shows.
+    const wanted = (q) => state.showQuests || q.id === state.selectedNote?.quest || q.id === state.goal?.id;
+    const opened = readyQuests().filter((q) => q.id === state.selectedNote?.quest || q.id === state.goal?.id);
+    const quests = [...startedQuests().filter(wanted), ...opened].flatMap(questPlaces);
+    for (const n of [...allNotes(), ...quests]) {
       if (n.layer !== state.layer) continue;
       if (q && !n.title.toLowerCase().includes(q) && !n.body.toLowerCase().includes(q)) continue;
       const icon = L.divIcon({
         className: "note-pin",
-        html: stampIconOf(n)
+        html: n.quest
+          ? `<div class="stamp-pin quest"><svg viewBox="0 0 24 24"><path d="${QUEST_PIN}"/></svg></div>`
+          : stampIconOf(n)
           ? `<div class="stamp-pin"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="${STAMPS[stampIconOf(n)][1]}"/></svg></div>`
           : `<div style="width:14px;height:14px;margin:13px;transform:rotate(45deg);background:#f2d58b;border:2px solid #0b1116;box-shadow:0 0 8px rgba(242,213,139,0.7)"></div>`,
         iconSize: [40, 40], // the pin itself is 14px; the rest is touch area
@@ -962,6 +1530,7 @@
     $("btn-detail-toggle").classList.remove("hidden");
     $("btn-detail-delete").classList.add("hidden");
     $("btn-detail-note").classList.add("hidden");
+    $("btn-detail-navigate").textContent = "Navigate Here";
     $("btn-detail-way").classList.toggle("hidden", !wayIn(item));
     $("btn-detail-toggle").textContent = isDone(item) ? "Mark Incomplete" : "Mark Complete";
     $("detail-sheet").classList.remove("hidden");
@@ -971,7 +1540,7 @@
   function openNoteDetail(note) {
     state.selectedNote = note;
     state.selectedItem = null;
-    $("detail-cat").textContent = note.bare ? note.tag : `Map Note • ${note.tag || "Reminder"}`;
+    $("detail-cat").textContent = note.bare || note.quest ? note.tag : `Map Note • ${note.tag || "Reminder"}`;
     $("detail-name").textContent = note.title;
     $("detail-coords").textContent = `${note.layer.toUpperCase()} • X: ${note.x.toFixed(0)}, Z: ${note.z.toFixed(0)}`;
     if (note.body) {
@@ -980,9 +1549,10 @@
     } else {
       $("detail-body").classList.add("hidden");
     }
+    $("btn-detail-navigate").textContent = !note.quest ? "Navigate Here" : followsSpot(note) ? "Stop Following" : "Follow Quest";
     $("detail-voice").replaceChildren(...(note.audio ? [voicePlayButton(note)] : []));
     $("btn-detail-toggle").classList.add("hidden");
-    $("btn-detail-delete").classList.toggle("hidden", Boolean(note.bare)); // stamps are removed in the game
+    $("btn-detail-delete").classList.toggle("hidden", Boolean(note.bare || note.quest)); // stamps are removed in the game
     $("btn-detail-note").classList.toggle("hidden", !note.bare);
     $("btn-detail-way").classList.add("hidden");
     $("detail-sheet").classList.remove("hidden");
@@ -1010,7 +1580,9 @@
     openNoteModal(state.pendingNoteCoords);
   }
 
-  function startNavigation(target) {
+  // Going somewhere else ends following: there is one arrow.
+  function startNavigation(target, following = false) {
+    if (!following) stopFollowing();
     state.navTarget = target;
     state.navArrived = false;
     state.lastNavBucket = null;
@@ -1087,9 +1659,12 @@
         if (Math.abs(dy) >= 15) elevTag = dy > 0 ? ` • ▲+${dy}m` : ` • ▼${dy}m`;
       }
       $("nav-hud").classList.remove("hidden");
-      $("nav-hud-name").textContent = t.cat ? itemDisplayName(t) : t.title;
-      $("nav-hud-meta").textContent = `${dist} m ${cardinalDir(deg)}${elevTag} • ${t.layer.toUpperCase()}`;
+      $("nav-hud-name").textContent = spotName(t);
+      const known = hasPosition();
+      $("nav-hud-meta").textContent = known ? `${dist} m ${cardinalDir(deg)}${elevTag} • ${t.layer.toUpperCase()}`
+        : `Waiting for Link's position • ${t.layer.toUpperCase()}`;
       $("nav-hud-arrow").style.transform = `rotate(${deg.toFixed(0)}deg)`;
+      $("nav-hud-arrow").style.visibility = known ? "" : "hidden";
     } else {
       $("nav-hud").classList.add("hidden");
     }
@@ -1108,6 +1683,7 @@
   function setPlayerPos(pos, pushToServer) {
     const prevLayer = state.player.layer;
     state.player = { ...state.player, ...pos, active: true };
+    if (state.goal) updateGoal();
     if (state.followLink && map) {
       if (state.player.layer !== prevLayer && state.player.layer !== state.layer) {
         setLayer(state.player.layer);
@@ -1208,6 +1784,20 @@
       });
       grid.appendChild(chip);
     }
+    const quests = document.createElement("button");
+    quests.className = "filter-chip" + (state.showQuests ? " on" : "");
+    quests.innerHTML = `
+      <img src="/icons/quest.svg" alt="" />
+      <span>Quests Under Way</span>
+      <span class="filter-count">${startedQuests().filter((q) => q.at.length).length}</span>
+    `;
+    quests.addEventListener("click", () => {
+      state.showQuests = !state.showQuests;
+      localStorage.setItem("zeldaNotesQuests", state.showQuests ? "1" : "0");
+      buildFilterDrawer();
+      renderNoteMarkers();
+    });
+    grid.prepend(quests);
     buildModChips();
     updateFilterBadge();
   }
@@ -1814,6 +2404,7 @@
     state.discSet = new Set(s.discovered_ids || []);
     state.laterSet = new Set(s.later_ids || []);
     rebuildItems();
+    refreshOpenQuest();
     showSaveStatus();
 
     if (s.ftp_defaults && !state.ftpShown) {
@@ -1831,11 +2422,14 @@
       $("live-status-text").textContent = `Active telemetry source: ${s.live.source}`;
     }
     handleLiveMemory(s.live);
+    followShared();
+    updateGoal();
     renderPlayData();
     renderMapMarkers();
     renderPlayerAndNav();
     renderChecklist();
-    const stamps = JSON.stringify(s.stamps || []);
+    renderQuests();
+    const stamps = JSON.stringify([s.stamps, s.quests]);
     if (stamps !== state.stampsShown) {
       state.stampsShown = stamps;
       renderNoteMarkers();
@@ -1876,6 +2470,14 @@
     state.activePhoto = null;
     const modal = $("photo-modal");
     if (modal) modal.classList.add("hidden");
+  }
+
+  function openSubtab(name) {
+    document.querySelectorAll(".subtab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.subtab === name);
+      $(`subtab-${b.dataset.subtab}`).classList.toggle("hidden", b.dataset.subtab !== name);
+    });
+    if (name === "quests") renderQuests(); // distances from where Link is now
   }
 
   function switchTab(tab, scrollTargetId = null, isBack = false) {
@@ -1927,6 +2529,10 @@
     const detailSheet = $("detail-sheet");
     if (detailSheet && !detailSheet.classList.contains("hidden")) {
       closeDetail();
+      return true;
+    }
+    if (state.activeTab === "notes" && state.openQuest && !$("subtab-quests").classList.contains("hidden")) {
+      openQuestPage(null);
       return true;
     }
     if (state.tabHistory.length > 1) {
@@ -2060,7 +2666,10 @@
       });
     }
     document.querySelectorAll(".launcher-tile").forEach((tile) => {
-      tile.addEventListener("click", () => switchTab(tile.dataset.goTab, tile.dataset.scroll || null));
+      tile.addEventListener("click", () => {
+        if (tile.dataset.subtab) openSubtab(tile.dataset.subtab);
+        switchTab(tile.dataset.goTab, tile.dataset.scroll || null);
+      });
     });
     document.querySelectorAll(".title-chip").forEach((chip) => {
       chip.addEventListener("click", () => {
@@ -2076,11 +2685,7 @@
     });
     document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
     document.querySelectorAll(".subtab-btn").forEach((b) => {
-      b.addEventListener("click", () => {
-        document.querySelectorAll(".subtab-btn").forEach((x) => x.classList.toggle("active", x === b));
-        $("subtab-my-notes").classList.toggle("hidden", b.dataset.subtab !== "my-notes");
-        $("subtab-checklist").classList.toggle("hidden", b.dataset.subtab !== "checklist");
-      });
+      b.addEventListener("click", () => openSubtab(b.dataset.subtab));
     });
     document.querySelectorAll(".layer-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.layer === state.layer);
@@ -2102,7 +2707,12 @@
       $("btn-spoiler-free").classList.toggle("active", state.spoilerFree);
       renderMapMarkers();
       renderChecklist();
+      renderQuests();
     });
+
+    $("quest-search").addEventListener("input", renderQuests);
+    $("quest-kind").addEventListener("change", renderQuests);
+    $("quest-status").addEventListener("change", renderQuests);
 
     $("map-search").addEventListener("input", (ev) => {
       state.search = ev.target.value;
@@ -2123,7 +2733,14 @@
     $("btn-close-detail").addEventListener("click", closeDetail);
     $("btn-detail-navigate").addEventListener("click", () => {
       const target = state.selectedItem || state.selectedNote;
-      if (target) startNavigation(target);
+      if (target?.quest) {
+        const goal = { type: "quest", id: target.quest, at: { x: target.x, z: target.z } };
+        if (followsSpot(target)) stopFollowing();
+        else follow(goal);
+        openNoteDetail(target);
+      } else if (target) {
+        startNavigation(target);
+      }
     });
     $("btn-detail-way").addEventListener("click", () => {
       const target = state.selectedItem && wayIn(state.selectedItem);
@@ -2189,6 +2806,7 @@
     });
 
     $("btn-stop-nav").addEventListener("click", () => {
+      stopFollowing();
       state.navTarget = null;
       state.navArrived = false;
       state.lastNavBucket = null;
@@ -2417,6 +3035,7 @@
     }
     state.stockItems = await itemsResp.json();
     const overlay = await fetch("/api/mods").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    state.questGuide = await fetch("/quest_guide.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
     state.mods = overlay?.mods || [];
     state.moved = overlay?.moved || [];
     const modById = new Map(state.mods.map((m) => [m.id, m]));
@@ -2441,10 +3060,13 @@
           if (state.lastSharingRev !== null) await loadSharingData();
           state.lastSharingRev = live.sharing_rev;
         }
+        if (live.choice_rev !== undefined && live.choice_rev !== state.choice.rev) await fetchChoice();
         if (live.active && live.source !== "save_pos") {
           setPlayerPos(live, false);
         } else {
-          state.player = { ...state.player, ...live };
+          const was = state.player;
+          state.player = { ...was, ...live };
+          if (state.goal && ["x", "y", "z", "layer", "source"].some((k) => was[k] !== live[k])) updateGoal();
           renderPlayerAndNav();
         }
         const pwSec = Number(live.pair_window_sec || 0);

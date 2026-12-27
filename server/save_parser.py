@@ -370,8 +370,77 @@ def later_chests(overlay: dict[str, Any] | None, table: dict[int, int], done: li
     ]
 
 
+QUEST_NOT_READY, QUEST_READY = mmh3("NotReady"), mmh3("Ready")
+QUEST_COMPLETE = mmh3("Complete")
+
+
+def _holds(rule: list[Any], table: dict[int, int]) -> bool:
+    """A condition from quests.json, in postfix order: a flag is on, a flag has one of some values, not, and, or."""
+    stack: list[bool] = []
+    for op in rule:
+        if op == "not":
+            stack.append(not stack.pop())
+        elif op in ("and", "or"):
+            b, a = stack.pop(), stack.pop()
+            stack.append(a and b if op == "and" else a or b)
+        elif op[0] == "on":
+            stack.append(bool(table.get(op[1], 0)))
+        else:
+            stack.append(table.get(op[1]) in op[2])
+    return stack.pop()
+
+
+def quest_log(
+    quests: list[dict[str, Any]], table: dict[int, int], mods: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Quests that were started, with the places their current step leads to, the ones that can be started,
+    and how many this game has.
+
+    A quest that an installed mod renamed has that name here, as in the game."""
+    on = [m["id"] for m in mods if m["detected"]]
+    flag_of = {q["id"]: q["flag"] for q in quests}
+    total = 0
+    started: list[dict[str, Any]] = []
+    ready: list[dict[str, Any]] = []
+    for q in quests:
+        now = table.get(q["flag"])
+        if now is None:  # a mod's quest, and this save does not have the mod
+            continue
+        total += 1
+        if now == QUEST_NOT_READY:
+            continue
+        entry = {k: q[k] for k in ("id", "name", "kind", "mod") if k in q}
+        entry["name"] = next((q["names"][m] for m in on if m in q.get("names", {})), q["name"])
+        entry["flag"] = q["flag"]
+        if now == QUEST_READY:  # everything it waits for has happened: it can be started
+            ready.append({**entry, "done": False, "start": True, "now": now, "who": q["start"].get("who", ""), "at": q["start"]["at"]})
+            continue
+        entry["done"] = now == QUEST_COMPLETE
+        entry["now"] = now  # with the flag, what the overlay calls this step
+        entry["of"] = len(q["order"])
+        # Which step it is on, from 1; 0 for one this list does not have.
+        entry["step"] = entry["of"] if entry["done"] else q["order"].index(now) + 1 if now in q["order"] else 0
+        entry["at"] = [] if entry["done"] else [
+            {k: t[k] for k in ("x", "y", "z", "layer", "name", "when") if k in t}
+            for t in q["steps"].get(str(now), []) if not ("off" in t and _holds(t["off"], table))
+        ]
+        # Something to do one by one, in any order: what is left is where the quest leads.
+        parts = q.get("parts")
+        if parts and not entry["done"] and parts["first"] <= entry["step"] <= parts["last"]:
+            def is_done(p: dict[str, Any]) -> bool:
+                return table.get(flag_of[p["quest"]]) == QUEST_COMPLETE if "quest" in p else bool(table.get(p["flag"]))
+
+            entry["parts"] = [{"name": p["name"], "done": is_done(p)} for p in parts["all"]]
+            left = [p for p in parts["all"] if not is_done(p)]
+            if left:
+                entry["at"] = [{k: p[k] for k in ("x", "y", "z", "layer", "name", "when", "quest") if k in p} for p in left]
+        started.append(entry)
+    return {"total": total, "started": started, "ready": ready}
+
+
 def parse_save_bytes(
-    raw_bytes: bytes, items: list[dict[str, Any]], overlay: dict[str, Any] | None = None
+    raw_bytes: bytes, items: list[dict[str, Any]], overlay: dict[str, Any] | None = None,
+    quests: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Parse raw `progress.sav` or JKSV `.zip` and evaluate completion against `items`."""
     buf, source_entry = extract_progress_sav(raw_bytes)
@@ -457,6 +526,7 @@ def parse_save_bytes(
         "done_ids": done_ids + mod_done_ids,
         "later_ids": later_chests(overlay, table, mod_done_ids),
         "stamps": map_stamps(buf, table),
+        "quests": quest_log(quests or [], table, mods),
         "discovered_ids": discovered_ids,
     }
 
@@ -516,8 +586,15 @@ def empty_summary(items: list[dict[str, Any]], overlay: dict[str, Any] | None = 
         "medals": build_medals(categories, stats),
         "mods": evaluate_mods(overlay, {}, set())[0],
         "done_ids": [],
+        "quests": {"total": 0, "started": []},
         "discovered_ids": [],
     }
+
+
+def load_quests(path: Path | str) -> list[dict[str, Any]]:
+    """The quest list; empty if absent."""
+    p = Path(path)
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else []
 
 
 def load_items(items_path: Path) -> list[dict[str, Any]]:

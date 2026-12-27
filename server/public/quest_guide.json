@@ -1,0 +1,326 @@
+{
+"DeepHoleSurvey2": [
+  "Join Josha in the lab at Lookout Landing to hear her plan for the Depths.",
+  "In the Depths, start at the statue you photographed with Robbie. Each statue looks towards the next one: follow their gaze until you reach a temple-like building, and get the new ability there.",
+  "Tell Josha at Lookout Landing what you found.",
+  "Use Autobuild to repair the broken balloon at Lookout Landing while Josha watches."
+ ],
+"GetCamera": [
+  "Meet Robbie at the chasm south of Lookout Landing and dive in.",
+  "Follow Robbie in the Depths and photograph the statue he points out.",
+  "Show the picture to Josha at Lookout Landing."
+ ],
+"WaterBridgePlace": [
+  "Find King Dorephan. Listen to the children in Zora's Domain for a hint about where he is.",
+  "Look behind the clean waterfall between Zora's Domain and Ploymus Mountain. The king is in the hidden room there; ask him about the mark of the king.",
+  "Go to the sky island shaped like a fish. From there, find the floating rocks that form a droplet, attach the king's scale to an arrow and shoot it through the middle."
+ ],
+"HyruleCastleIncident": [
+  "Drop into the chasm under Hyrule Castle and help the search party look for Zelda.",
+  "Go back to Lookout Landing and tell Purah what you saw.",
+  "Meet Purah at the Skyview Tower in Lookout Landing.",
+  "Hold the Purah Pad to the tower's terminal.",
+  "Step into the tower and let it launch you, so it can scan the map.",
+  "Glide back down and report to Purah in her lab.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "This quest waits here. Work on Regional Phenomena: help the regions Purah marked, in any order.",
+  "Zelda was seen at Hyrule Castle. Go up to the castle and follow her.",
+  "The princess was a fake. Defeat what the impostor sends at you.",
+  "Return to Lookout Landing and tell Purah about the impostor.",
+  "This quest waits here while you look for the fifth sage."
+ ],
+"DefeatGanondorf": [
+  "Ask Purah and Josha at Lookout Landing where the Demon King could be hiding.",
+  "Go down to the deepest part of the Depths, under Hyrule Castle. Bring good food, arrows and something that cures gloom.",
+  "Fight through the Demon King's army with your sages.",
+  "Defeat Ganondorf.",
+  "Defeat him again in his stronger form. His hits break hearts, so dodging matters most.",
+  "Land on the Demon Dragon and destroy the weak spots along its back, then the one on its head."
+ ],
+"MainChallenge": [
+  "Follow the yellow point on your map to the Temple of Time on the Great Sky Island.",
+  "Go deeper into the Temple of Time with your new Recall ability.",
+  "Travel back to the area where you woke up and finish the last shrine there.",
+  "Take your four Lights of Blessing to the Goddess Statue in the Temple of Time.",
+  "Open the big door at the back of the temple and go to the last altar.",
+  "This one runs through the whole story. Follow the other main quests to learn where Zelda is.",
+  "Go down into the depths below Hyrule Castle.",
+  "Fight through the Demon King's army.",
+  "Defeat Ganondorf.",
+  "Defeat him again in his stronger form.",
+  "Defeat the Demon Dragon.",
+  "Dive and catch Zelda."
+ ],
+"ClueTotheSixthSage": [
+  "Look for ruins from the old age. Tauro, at the Ring Ruins in Kakariko Village, knows more.",
+  "Keep helping Tauro with the Ring Ruins (Secret of the Ring Ruins).",
+  "Follow the voice from Dragonhead Island (Guidance from Ages Past).",
+  "Tell Purah at Lookout Landing about the fifth sage."
+ ],
+"SageOfSoul": [
+  "Take the relic from Dragonhead Island down to the surface, where its green beam points.",
+  "Carry the relic along the underground path, following its beam.",
+  "Bring the relic down into the Depths and follow the beam to the big ruins.",
+  "Visit the four depots around the ruins and bring back a construct part from each: two arms and two legs.",
+  "Place all the parts and watch the construct wake up.",
+  "Follow the light to where the secret stone is.",
+  "Ride the construct to the Temple of Spirit. You can walk through gloom while you're on it.",
+  "Go into the Temple of Spirit with the construct.",
+  "Defeat the other construct while riding yours. Knock it into the electric ropes around the ring.",
+  "Go to the altar and touch the secret stone."
+ ],
+"GroundPaintingAir01": [
+  "Go to New Serenne Stable and look for Cado and Impa.",
+  "Impa is at the ruins right by the stable. Talk to her.",
+  "Repair Impa's balloon: it needs its basket and something hot to lift it. Then fly up with her.",
+  "Look at the picture from above, then land on it and find the small pool of the Dragon's Tear."
+ ],
+"GetMasterSword": [
+  "Find the Light Dragon in the sky and land on it; the Master Sword is in its head. You need two full stamina wheels to pull it out."
+ ],
+"SurveyOfFourVillages": [
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Help the four regions with strange events, in any order: Rito Village (northwest), Goron City (northeast), Gerudo Town (southwest) and Zora's Domain (east).",
+  "One region is done. Pick any of the other three.",
+  "Two regions are done. Pick either of the other two.",
+  "Three regions are done. Go and help the last one.",
+  "All four regions are done. Report to Purah at Lookout Landing."
+ ],
+"RepairArmor": [
+  "Bring Yona an ancient arowana. They live in the water around Zora's Domain and on the sky islands above it."
+ ],
+"SageOfGerudo": [
+  "Riju is training at the North Gerudo Ruins, north of Gerudo Town. Go and talk to her.",
+  "Help Riju train: when her lightning field reaches the target, shoot it with an arrow.",
+  "Follow Riju to Kara Kara Bazaar, northeast of Gerudo Town.",
+  "Defeat the Gibdos with Riju. Lightning and fire make them weak; normal hits do very little before that.",
+  "Go back to Gerudo Town and meet Riju.",
+  "Get the town ready with Riju and Buliara, then tell them when you want to start. Stock up on arrows first.",
+  "Protect the town. Use Riju's lightning on the Gibdos and destroy their hives.",
+  "Meet Riju at the mural in the shelter under Gerudo Town.",
+  "Stand behind the throne in Gerudo Town and look out over the desert for the red pillars. Turn the mirrors there so that light reaches each pillar.",
+  "The beams form a triangle. Go to its middle with Riju and hit the stone there with her lightning.",
+  "Go into the Lightning Temple with Riju. Bring light to its batteries, then defeat the monster inside.",
+  "Touch the glowing stone with your sage friend and watch what happens.",
+  "Talk to Riju in Gerudo Town."
+ ],
+"GotoFironeZonauRemains": [
+  "Go into the Ring Ruins in Kakariko Village and photograph the stone slab inside for Tauro.",
+  "Look at the place shown on your map.",
+  "Look at the place shown on your map.",
+  "Go to the Popla Foothills Skyview Tower in Faron, east of the Great Plateau.",
+  "Tauro has gone on to the Zonai Ruins by Dracozu Lake. Meet him there.",
+  "Find the charged armor in the dragon ruins along the Dracozu River and put on all of it. Then offer a Zonai charge at the altar at the river's far end, the tail of the serpent.",
+  "A new sky island has appeared in the thunderstorm. Go up to Dragonhead Island and open its door.",
+  "Touch the relic in the middle of the room."
+ ],
+"SageOfZora": [
+  "Meet Sidon at Mipha Court, on top of Ploymus Mountain.",
+  "Talk to Jiahto at Toto Lake about the old stone slate (The Broken Slate, then Clues to the Sky).",
+  "You found King Dorephan. Tell Sidon at Mipha Court.",
+  "You found King Dorephan. Tell Sidon at Mipha Court.",
+  "Find the watery bridge to the sky. Jiahto's slate has the clue (Clues to the Sky).",
+  "A pillar of light stands in East Reservoir Lake. Tell Sidon at Mipha Court.",
+  "Fight the sludge monster with Sidon. Water washes the sludge off it.",
+  "Meet Sidon at the pillar of light in East Reservoir Lake.",
+  "Jump into the whirlpool Sidon makes.",
+  "Explore the Ancient Zora Waterworks under the lake, and get the big device in the middle working.",
+  "Swim up the giant waterfall to the sky. You need the Zora armor from Yona.",
+  "Swim up the giant waterfall to the sky. You need the Zora armor, which Yona repairs (she needs an ancient arowana).",
+  "Follow Sidon to the big ruins at the top.",
+  "Use the water from the large tank to wash away the sludge.",
+  "Open all the taps marked on your map with Sidon's help, then go back to the middle.",
+  "Defeat the monster. Splash water on it, or use Sidon's power, to wash off its sludge, then attack.",
+  "Touch the glowing stone with your sage friend and watch what happens.",
+  "Talk to Sidon in Zora's Domain."
+ ],
+"DividedSlate": [
+  "Jiahto's slate at Toto Lake is missing a piece. Find the piece nearby and put it back with Ultrahand, then talk to Jiahto."
+ ],
+"LookingForLightSpot": [
+  "Visit the three shrines on the Great Sky Island. A green spiral of light rises above each one.",
+  "Go back to the Temple of Time and put your hand on the door."
+ ],
+"MemoryOfTheDragon": [
+  "Go to the Forgotten Temple, at the bottom of the canyon in Hebra.",
+  "Go deeper into the Forgotten Temple and find Impa.",
+  "Visit every geoglyph in Hyrule: 11 in all. Each hides a small pool, the Dragon's Tear, in one of its drawn drops. The app's map shows them under Dragon's Tears.",
+  "Go to the middle of the spiral on the Rist Peninsula in Akkala for the last tear."
+ ],
+"CleanStatue": [
+  "Wash the sludge off the statue in the middle of Zora's Domain. Splash fruit or anything else that sprays water works."
+ ],
+"GOToTheCastleOfHyrule": [
+  "Dive from the sky island to the land below, then go to Lookout Landing, south of Hyrule Castle, and talk to Purah."
+ ],
+"MasterSwordClues": [
+  "Find the Deku Tree and ask about the Master Sword.",
+  "The Deku Tree is in Korok Forest. The way on the surface is lost in fog, so go through the Depths right under the forest and use Ascend."
+ ],
+"SageOfWind": [
+  "Ask Harth about Zelda. He is at the lodge north of Rito Village, between two bonfires.",
+  "Look for Tulin at the Hebra South Summit Cave. A bonfire marks the way in.",
+  "Talk to Tulin by the lone cedar tree.",
+  "Tulin isn't in the cave. Go north to the lone cedar tree on Talonto Peak.",
+  "Defeat the flying monster and get Tulin's bow back.",
+  "More monsters are coming. Defeat them with Tulin.",
+  "Climb Hebra Peak with Tulin and go up to the sky islands above it.",
+  "Keep climbing from island to island into the storm cloud. The flying ships' sails bounce you up, and Tulin's gust carries you further.",
+  "Look at the device in the middle of the Stormwind Ark's deck.",
+  "Open the five locks marked on your map, with Tulin's gust where a wheel needs wind.",
+  "All five locks are open. Use the device on the deck.",
+  "Defeat the ice monster with Tulin. Dive around it and shoot the weak spots along its body.",
+  "Touch the glowing stone with your sage friend and watch what happens.",
+  "Talk to Tulin in Rito Village."
+ ],
+"SageOfFire": [
+  "Something is wrong with the marbled rock roast in Goron City. Follow Yunobo to YunoboCo HQ.",
+  "Go up Death Mountain with Yunobo, to the crater.",
+  "Defeat the rock monster at the crater. Launch Yunobo at its heads from a flying machine.",
+  "Follow Yunobo down into the crater, all the way to the Depths.",
+  "Cross the lava land in the Depths towards the large building the voice comes from.",
+  "Go into the Fire Temple with Yunobo.",
+  "Open the five locks marked on your map. Ride the mine carts and launch Yunobo at the gongs.",
+  "All five locks are open. Go to the room where you saw Zelda.",
+  "Defeat the monster. Launch Yunobo at its legs, then attack the eye when it falls.",
+  "Touch the glowing stone with your sage friend and watch what happens.",
+  "Talk to Yunobo in Goron City."
+ ],
+"Hateno_SecretLifeOfSagono": [
+  "Follow Cece when she leaves her house at night. Keep your distance and stay out of sight.",
+  "Tell Sophie what Cece was really doing."
+ ],
+"HatenoPurchasePicture": [
+  "Buy a compendium picture you don't have yet from Robbie at the Hateno lab. Pictures you take yourself are free."
+ ],
+"ZonauReliefSearch": [
+  "Meet Wortsworth in Kakariko Village.",
+  "Photograph the stone tablets on the sky islands and show the pictures to Wortsworth in Kakariko Village. There are 13 in all."
+ ],
+"NewsPaper_Mitsuba": [
+  "Visit the stables and talk to Penn there. Each one has a rumour about Zelda to look into.",
+  "All rumours are solved. Go back to Traysi at the Lucky Clover Gazette."
+ ],
+"Hateno_VillageMayorElection": [
+  "Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "1 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "2 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "3 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "4 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "5 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "6 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "7 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "All 8 are given. Tell Cece."
+ ],
+"Tribune07": [
+  "A blond man lost track of a woman asking for help near Outskirt Stable. Look for her by the three-way crossing.",
+  "Follow the woman along the road to the east.",
+  "Meet her on top of the cliff with the fallen ruins.",
+  "Meet her by the ruins on the far side of the canyon.",
+  "It's a Yiga trap. Defeat them, then talk to Penn."
+ ],
+"Rito_ShadowCave": [
+  "Talk to Laissa in Rito Village again for a better hint.",
+  "Early in the morning, go to the tip of the shadow cast by Vah Medoh's perch. The bird-shaped patch of snow there marks the cave."
+ ],
+"CreateArmor": [
+  "Search the Ancient Zora Waterworks for the Zora Greaves. The way in is from the reservoir east of Zora's Domain; once the water is drained, look for a hole at the bottom."
+ ],
+"Know_FourStonePlates": [
+  "Read the slab on each of the four floating ring ruins around Kakariko Village, then tell Bugut in the village what they say. The notes beside a slab explain it."
+ ],
+"HuntSalmon": [
+  "Look for Mei on the sky islands above Zora's Domain. She was last seen crossing the east bridge.",
+  "You found Mei. Go back to Fronk in Zora's Domain.",
+  "Make room in your bag, then talk to them again for your reward."
+ ],
+"KokkoGuidePost": [
+  "Bring Trissa 10 bird eggs. Watch where the Cuccos go in the morning: that's where they nest now."
+ ],
+"GeniusWeapon_Zora": [
+  "Bring Dento a Zora spear (a decayed one is fine), 3 diamonds and 5 pieces of flint."
+ ],
+"Rito_RevaliWeapon": [
+  "Bring Teba a swallow bow, 5 bundles of wood and 3 diamonds."
+ ],
+"Hateno_CoolGuy": [
+  "Ask Ivee, at the general store in Hateno Village, what she likes most.",
+  "Tell Manny what Ivee wants.",
+  "Bring Manny 10 hot-footed frogs. They live in wells and caves; one of the village's wells is full of them."
+ ],
+"HorseInnChallenge007": [
+  "Defeat the three giant monsters in the caves by Calora Lake, Corta Lake and Rodai Lake. Bring good weapons and arrows: aim for the eye.",
+  "1 of 3 done. Defeat the three giant monsters in the caves by Calora Lake, Corta Lake and Rodai Lake. Bring good weapons and arrows: aim for the eye.",
+  "2 of 3 done. Defeat the three giant monsters in the caves by Calora Lake, Corta Lake and Rodai Lake. Bring good weapons and arrows: aim for the eye.",
+  "All three are gone. Tell Kampo at Lakeside Stable.",
+  "Make room in your bag, then talk to Kampo for your reward."
+ ],
+"SaihateSubjugation": [
+  "Clear the three monster strongholds on Eventide Island.",
+  "1 of 3 done. Clear the three monster strongholds on Eventide Island.",
+  "2 of 3 done. Clear the three monster strongholds on Eventide Island.",
+  "All three strongholds are clear. Tell Sesami.",
+  "A pirate ship vanished behind the island. Look for a cave at the back of Eventide Island.",
+  "Defeat the pirates in the cave.",
+  "Tell Sesami that the hideout is clear."
+ ],
+"HotSpringEgg": [
+  "Look for Kima at the Goron Hot Springs. The secret spring is in a cave with a blocked entrance, so bring something that breaks rock."
+ ],
+"Hateno_TellMeTeacher01": [
+  "Photograph the screen about the Calamity in Paya's hall in Kakariko Village, then show it to Symin at the Hateno school."
+ ],
+"CarryGoronKid1": [
+  "Get Dugby's mine cart moving and bring him safely to the end of the track.",
+  "Make room in your bag, then talk to Dugby for your reward."
+ ],
+"Tribune01": [
+  "Defeat every monster at North Akkala Beach.",
+  "Tell Aya at East Akkala Stable that the monsters are gone."
+ ],
+"TakeAnimals": [
+  "Find a skeletal horse at night at the Sanidin Park Ruins, north of Outskirt Stable. Ride it to Toffa.",
+  "Tame an animal that isn't a horse, such as a deer or a bear, and ride it to Toffa."
+ ],
+"ZoraStatue_Picture": [
+  "Take a picture of Mipha's statue while the moon shines on it, then show it to Seggin.",
+  "Make room in your bag, then talk to Seggin for your reward."
+ ],
+"Rito_MedoArmor": [
+  "Lead the water of the three secret hot springs, Sturnida, Goflam's and Sherfin's, into the cave between them. The treasure appears when it is full."
+ ],
+"Zora_MessageBottle": [
+  "Go to the cave at Tarm Point and look for Finley and Sasan.",
+  "Get Sasan onto the raft and bring him deeper into the cave to Finley. Watch the water go up and down.",
+  "Bring the raft with Sasan further in, to Finley.",
+  "Make room in your bag, then talk to them for your reward."
+ ],
+"WellCollection": [
+  "Tell Fera which wells you have found; she started at the Lookout Landing well. The app's checklist shows the wells you still miss."
+ ],
+"DotKDL": [
+  "Look for the pieces of the old tale. They are spread all over the Depths.",
+  "Find the last piece of the tale."
+ ],
+"DotK": [
+  "Defeat the evil bosses of the Depths, then go back to the old stone in the labyrinth and touch it again."
+ ],
+"TAE00Quest": [
+  "Find the three fragments of the Hero of Time's soul in the Depths, then go to the Goddess Statue."
+ ],
+"Dungeon_Items": [
+  "Collect the hidden treasure in each temple, then visit the triforce effigy to restore them whenever they break."
+ ],
+"DotK_Statue": [
+  "Find and record the old structures spread over the Depths.",
+  "All of them are recorded. Go back to the outpost and talk to the scientist."
+ ]
+}

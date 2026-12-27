@@ -11,6 +11,10 @@
 #define LN_GAME_FLAGS_PTR 0x3aa31a8u /* address of the variable that points to the flag manager */
 
 /* Flag manager fields. */
+#define LN_BOOL_COUNT  0x10u /* 0x18-byte entries, value (0 or 1) in the byte at 0x16 */
+#define LN_BOOL_LIST   0x18u
+#define LN_BOOL_INDEX  0x20u /* like LN_ENUM_INDEX */
+#define LN_BOOL_SLOTS  0x2cu
 #define LN_ENUM_COUNT  0x250u /* 0x38-byte entries, value (a name hash) at 0x1c */
 #define LN_ENUM_LIST   0x258u
 #define LN_ENUM_INDEX  0x260u /* hash table of {name hash, entry number}, 0 = free */
@@ -76,6 +80,43 @@ static u32 ln_read_progress(u64 mgr, u32 flag) {
         return entry < count && is_readable(value, 4) ? ln_u32(value) : 0;
     }
     return 0;
+}
+
+/* One of the manager's lists of named flags: entries, and a hash table of {name hash, entry number}. */
+typedef struct { u64 list, index; u32 count, slots, size, value; } LnFlagList;
+
+/* Returns 0 if it can't be read. Checked once here, so that reading many flags costs two memory
+ * queries and not two per flag. */
+static int ln_flag_list(u64 mgr, int is_bool, LnFlagList *l) {
+    *l = is_bool ? (LnFlagList){ln_u64(mgr + LN_BOOL_LIST), ln_u64(mgr + LN_BOOL_INDEX), ln_u32(mgr + LN_BOOL_COUNT), ln_u32(mgr + LN_BOOL_SLOTS), 0x18u, 0x16u}
+                 : (LnFlagList){ln_u64(mgr + LN_ENUM_LIST), ln_u64(mgr + LN_ENUM_INDEX), ln_u32(mgr + LN_ENUM_COUNT), ln_u32(mgr + LN_ENUM_SLOTS), 0x38u, 0x1cu};
+    if (!l->list || !l->index || !l->slots || !l->count || l->slots > 0x100000u || l->count > 0x100000u) return 0;
+    return is_readable(l->index, l->slots * 8ull) && is_readable(l->list, l->count * (u64)l->size);
+}
+
+/* Where the value of a flag is, or 0. */
+static u64 ln_flag_at(const LnFlagList *l, u32 flag) {
+    for (u32 i = 0, s = flag % l->slots; i < l->slots; i++, s = s + 1u < l->slots ? s + 1u : 0u) {
+        const u32 key = ln_u32(l->index + s * 8ull);
+        if (!key) return 0;
+        if (key != flag) continue;
+        const u32 entry = ln_u32(l->index + s * 8ull + 4u);
+        return entry < l->count ? l->list + entry * (u64)l->size + l->value : 0;
+    }
+    return 0;
+}
+
+/* The values of n flags of one kind; `missing` for the ones the game does not have. Returns how many it has. */
+static u32 ln_read_flags(u64 mgr, int is_bool, const u32 *flags, u32 n, u32 *out, u32 missing) {
+    LnFlagList l;
+    const int ok = ln_flag_list(mgr, is_bool, &l);
+    u32 found = 0;
+    for (u32 q = 0; q < n; q++) {
+        const u64 at = ok ? ln_flag_at(&l, flags[q]) : 0;
+        out[q] = !at ? missing : is_bool ? *(const volatile u8 *)(uintptr_t)at & 1u : ln_u32(at);
+        found += at != 0;
+    }
+    return found;
 }
 
 #endif

@@ -307,6 +307,116 @@ public final class SaveParser {
         return out;
     }
 
+    private static final int QUEST_NOT_READY = mmh3("NotReady", 0), QUEST_READY = mmh3("Ready", 0), QUEST_COMPLETE = mmh3("Complete", 0);
+
+    /** A condition from quests.json, in postfix order: a flag is on, a flag has one of some values, not, and, or. */
+    private static boolean holds(JSONArray rule, Map<Integer, Integer> table) throws Exception {
+        java.util.ArrayDeque<Boolean> stack = new java.util.ArrayDeque<>();
+        for (int i = 0; i < rule.length(); i++) {
+            JSONArray test = rule.optJSONArray(i);
+            if (test == null) {
+                boolean b = stack.pop();
+                String op = rule.getString(i);
+                if ("not".equals(op)) stack.push(!b);
+                else if ("and".equals(op)) stack.push(stack.pop() & b);
+                else stack.push(stack.pop() | b);
+                continue;
+            }
+            Integer now = table.get((int) test.getLong(1));
+            boolean yes = false;
+            if ("on".equals(test.getString(0))) {
+                yes = now != null && now != 0;
+            } else {
+                JSONArray values = test.getJSONArray(2);
+                for (int j = 0; j < values.length() && now != null; j++) yes |= now == (int) values.getLong(j);
+            }
+            stack.push(yes);
+        }
+        return stack.pop();
+    }
+
+    /**
+     * Quests that were started, with the places their current step leads to, and how many this game has.
+     * A quest that an installed mod renamed has that name here, as in the game.
+     */
+    private static JSONObject questLog(JSONArray quests, Map<Integer, Integer> table, JSONArray mods) throws Exception {
+        Map<String, Integer> flagOf = new HashMap<>();
+        for (int i = 0; quests != null && i < quests.length(); i++) {
+            flagOf.put(quests.getJSONObject(i).getString("id"), (int) quests.getJSONObject(i).getLong("flag"));
+        }
+        int total = 0;
+        JSONArray started = new JSONArray(), ready = new JSONArray();
+        for (int i = 0; quests != null && i < quests.length(); i++) {
+            JSONObject q = quests.getJSONObject(i);
+            Integer now = table.get((int) q.getLong("flag"));
+            if (now == null) continue; // a mod's quest, and this save does not have the mod
+            total++;
+            if (now == QUEST_NOT_READY) continue;
+            JSONObject entry = new JSONObject();
+            for (String k : new String[] {"id", "name", "kind", "mod"}) if (q.has(k)) entry.put(k, q.getString(k));
+            JSONObject names = q.optJSONObject("names");
+            for (int j = mods.length() - 1; names != null && j >= 0; j--) { // the first listed mod wins
+                JSONObject m = mods.getJSONObject(j);
+                if (m.getBoolean("detected") && names.has(m.getString("id"))) entry.put("name", names.getString(m.getString("id")));
+            }
+            entry.put("flag", q.getLong("flag"));
+            if (now == QUEST_READY) { // everything it waits for has happened: it can be started
+                JSONObject start = q.getJSONObject("start");
+                entry.put("done", false);
+                entry.put("start", true);
+                entry.put("now", now & 0xFFFFFFFFL);
+                entry.put("who", start.optString("who", ""));
+                entry.put("at", start.getJSONArray("at"));
+                ready.put(entry);
+                continue;
+            }
+            boolean done = now == QUEST_COMPLETE;
+            entry.put("now", now & 0xFFFFFFFFL);
+            JSONArray at = new JSONArray();
+            JSONArray targets = done ? null : q.getJSONObject("steps").optJSONArray(Long.toString(now & 0xFFFFFFFFL));
+            for (int j = 0; targets != null && j < targets.length(); j++) {
+                JSONObject t = targets.getJSONObject(j);
+                if (t.has("off") && holds(t.getJSONArray("off"), table)) continue;
+                JSONObject place = new JSONObject();
+                for (String k : new String[] {"x", "y", "z", "layer", "name", "when"}) if (t.has(k)) place.put(k, t.get(k));
+                at.put(place);
+            }
+            entry.put("done", done);
+            JSONArray order = q.getJSONArray("order");
+            int step = done ? order.length() : 0; // from 1; 0 for a step this list does not have
+            for (int j = 0; j < order.length() && step == 0; j++) if ((int) order.getLong(j) == now) step = j + 1;
+            entry.put("of", order.length());
+            entry.put("step", step);
+            // Something to do one by one, in any order: what is left is where the quest leads.
+            JSONObject parts = q.optJSONObject("parts");
+            if (parts != null && !done && step >= parts.getInt("first") && step <= parts.getInt("last")) {
+                JSONArray all = parts.getJSONArray("all"), list = new JSONArray(), left = new JSONArray();
+                for (int j = 0; j < all.length(); j++) {
+                    JSONObject p = all.getJSONObject(j);
+                    Integer on = table.get(p.has("quest") ? flagOf.get(p.getString("quest")) : (Integer) (int) p.getLong("flag"));
+                    boolean had = on != null && (p.has("quest") ? on == QUEST_COMPLETE : on != 0);
+                    JSONObject one = new JSONObject();
+                    one.put("name", p.getString("name"));
+                    one.put("done", had);
+                    list.put(one);
+                    if (had) continue;
+                    JSONObject place = new JSONObject();
+                    for (String k : new String[] {"x", "y", "z", "layer", "name", "when", "quest"}) if (p.has(k)) place.put(k, p.get(k));
+                    left.put(place);
+                }
+                entry.put("parts", list);
+                if (left.length() > 0) at = left;
+            }
+            entry.put("at", at);
+            started.put(entry);
+        }
+        JSONObject out = new JSONObject();
+        out.put("total", total);
+        out.put("started", started);
+        out.put("ready", ready);
+        return out;
+    }
+
     private static String stampIcon(int hash) {
         switch (hash) {
             case 0xB3005873: return "sword";
@@ -401,11 +511,12 @@ public final class SaveParser {
         res.put("medals", buildMedals(cats, 0, korokTotal));
         res.put("mods", evaluateMods(overlay, new HashMap<>(), new HashSet<>(), new JSONArray()));
         res.put("done_ids", new JSONArray());
+        res.put("quests", questLog(null, new HashMap<>(), new JSONArray()));
         res.put("discovered_ids", new JSONArray());
         return res;
     }
 
-    public static JSONObject parseSaveBytes(byte[] rawBytes, JSONArray items, JSONObject overlay) throws Exception {
+    public static JSONObject parseSaveBytes(byte[] rawBytes, JSONArray items, JSONObject overlay, JSONArray quests) throws Exception {
         ExtractedSave ex = extractProgressSav(rawBytes);
         byte[] buf = ex.buf;
         if (buf.length < TABLE_START + 8 || readU32LE(buf, 0) != HEADER_MAGIC) {
@@ -565,6 +676,7 @@ public final class SaveParser {
         res.put("done_ids", doneIds);
         res.put("later_ids", laterChests(overlay, table, guids));
         res.put("stamps", mapStamps(buf, table));
+        res.put("quests", questLog(quests, table, mods));
         res.put("discovered_ids", discIds);
         return res;
     }

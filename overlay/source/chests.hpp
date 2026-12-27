@@ -23,12 +23,13 @@ struct Chest {
     Vec3 door[2];       // its entrances, all 0 = none known
     uint16_t firstBox, boxCount; // the space inside its cave, see Table::boxes
 };
+enum Kind : uint8_t { All, Outfit, Weapon, OldMap, SagesWill, Other, Addison, KindCount }; // sections of the list; All = every chest, without Addison's signs
 struct Mod { uint32_t name; uint16_t firstFlag, flagCount; };
 struct Need { uint32_t flag, values[7]; }; // the quest flag must have one of the values
 struct Box { int16_t from[3], to[3]; }; // in quarter metres
 struct FileHeader { char magic[4]; uint16_t chests, mods, flags, needs; uint32_t strings; uint16_t boxes, zero; };
 static_assert(sizeof(Chest) == 64 && sizeof(Mod) == 8 && sizeof(Box) == 12 && sizeof(FileHeader) == 20);
-static_assert(sizeof(Need) == 32 && sizeof(LnStateHeader) == 368 && sizeof(LnPosPacket) == 36 && sizeof(LnLivePacket) == 168);
+static_assert(sizeof(Need) == 32 && sizeof(LnStateHeader) == 384 && sizeof(LnPosPacket) == 36 && sizeof(LnLivePacket) == 168);
 
 // The table packed by tools/build_chests.py.
 class Table {
@@ -37,7 +38,7 @@ public:
         FileHeader h;
         if (size < sizeof(h)) return false;
         std::memcpy(&h, data, sizeof(h));
-        const size_t want = sizeof(h) + h.chests * sizeof(Chest) + h.mods * sizeof(Mod) + h.flags * 4u + h.needs * sizeof(Need) + h.boxes * sizeof(Box) + h.strings;
+        const size_t want = sizeof(h) + h.chests * sizeof(Chest) + h.mods * sizeof(Mod) + h.flags * 4u + h.needs * sizeof(Need) + h.boxes * sizeof(Box) + h.chests + h.strings;
         if (std::memcmp(h.magic, "LNCH", 4) || size < want || !h.strings || data[want - 1]) return false;
         const uint8_t *p = data + sizeof(h);
         const auto take = [&p](auto &out, size_t n) {
@@ -50,11 +51,14 @@ public:
         take(flags, h.flags);
         take(needs, h.needs);
         take(boxes, h.boxes);
+        take(kinds, h.chests);
         take(m_text, h.strings);
         if (all.size() > LN_MAX_CHESTS || needs.size() > LN_MAX_NEEDS) return false;
         for (const Chest &c : all)
             if (c.mod >= mods.size() || (c.mod == 0 && c.added >= mods.size()) || c.name >= h.strings || c.note >= h.strings || c.inside >= h.strings || c.need > needs.size() ||
                 c.firstBox + c.boxCount > h.boxes) return false;
+        for (uint8_t k : kinds)
+            if (k == All || k >= KindCount) return false;
         for (const Mod &m : mods)
             if (m.name >= h.strings || m.firstFlag + m.flagCount > h.flags) return false;
         id = LN_FNV_START;
@@ -69,6 +73,7 @@ public:
     std::vector<uint32_t> flags;
     std::vector<Need> needs;
     std::vector<Box> boxes;
+    std::vector<uint8_t> kinds; // Kind of each chest
     uint32_t id = 0; // of this list; the bridge's live reports carry the same
 
 private:
@@ -90,23 +95,36 @@ inline uint8_t layerAt(float y) {
 struct State {
     LnStateHeader head{};
     std::vector<uint64_t> opened; // sorted
+    std::vector<uint32_t> quests; // see quests::State
+    std::vector<uint32_t> koroks; // see koroks::State
     bool changed = false;         // by the last apply()
+
+    static size_t fileSize(const LnStateHeader &h) { return sizeof(h) + h.guid_count * 8ull + (h.quest_count + (h.korok_count + 31ull) / 32) * 4; }
 
     bool load(const uint8_t *data, size_t size) {
         LnStateHeader h;
         if (size < sizeof(h)) return false;
         std::memcpy(&h, data, sizeof(h));
         if (h.magic != LN_STATE_MAGIC || h.version != LN_STATE_VERSION) return false;
-        if (h.flag_count > LN_MAX_FLAGS || h.guid_count > LN_MAX_GUIDS) return false;
-        if (size < sizeof(h) + h.guid_count * 8ull) return false;
+        if (h.flag_count > LN_MAX_FLAGS || h.guid_count > LN_MAX_GUIDS || h.quest_count > LN_MAX_WATCH || h.korok_count > LN_MAX_KOROKS) return false;
+        if (size < fileSize(h)) return false;
         std::vector<uint64_t> guids(h.guid_count);
         if (h.guid_count) std::memcpy(guids.data(), data + sizeof(h), h.guid_count * 8ull);
+        std::vector<uint32_t> steps(h.quest_count);
+        if (h.quest_count) std::memcpy(steps.data(), data + sizeof(h) + h.guid_count * 8ull, h.quest_count * 4ull);
+        std::vector<uint32_t> found((h.korok_count + 31) / 32);
+        if (!found.empty()) std::memcpy(found.data(), data + fileSize(h) - found.size() * 4, found.size() * 4);
         LnStateHeader sum = h;
         sum.checksum = 0;
-        if (ln_fnv(ln_fnv(LN_FNV_START, guids.data(), h.guid_count * 8u), &sum, sizeof(sum)) != h.checksum) return false;
+        uint32_t check = ln_fnv(LN_FNV_START, guids.data(), h.guid_count * 8u);
+        check = ln_fnv(ln_fnv(check, steps.data(), h.quest_count * 4u), found.data(), uint32_t(found.size() * 4));
+        check = ln_fnv(check, &sum, sizeof(sum));
+        if (check != h.checksum) return false;
         std::sort(guids.begin(), guids.end());
         head = h;
         opened = std::move(guids);
+        quests = std::move(steps);
+        koroks = std::move(found);
         return true;
     }
     // Take over what the running game says. Returns false for a report about another chest list.
@@ -183,6 +201,22 @@ inline std::vector<uint16_t> unopened(const Table &t, const State &s, bool later
     return out;
 }
 
+// The part of `list` in the sections that are on (indexed by Kind; the first is not used).
+inline std::vector<uint16_t> ofKinds(const Table &t, const std::vector<uint16_t> &list, const bool (&on)[KindCount]) {
+    std::vector<uint16_t> out;
+    for (uint16_t i : list)
+        if (on[t.kinds[i]]) out.push_back(i);
+    return out;
+}
+
+// The part of `list` that belongs to one section.
+inline std::vector<uint16_t> ofKind(const Table &t, const std::vector<uint16_t> &list, int kind) {
+    std::vector<uint16_t> out;
+    for (uint16_t i : list)
+        if (kind == All ? t.kinds[i] != Addison : t.kinds[i] == kind) out.push_back(i);
+    return out;
+}
+
 // The row of `list` for this chest, or -1. A chest can have two rows (see unopened).
 inline int rowFor(const Table &t, const std::vector<uint16_t> &list, uint64_t guid) {
     for (uint16_t i : list)
@@ -232,6 +266,7 @@ class Guide {
 public:
     void pin(int index) { m_target = index; m_pinned = true; }
     void unpin() { m_target = -1; m_pinned = false; }
+    bool pinned() const { return m_pinned; }
 
     // Index into Table::all, or -1 when nothing is left.
     int pick(const Table &t, const std::vector<uint16_t> &open, const Vec3 &from, int layer) {

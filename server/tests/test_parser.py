@@ -1,6 +1,7 @@
 """Unit tests for save_parser.py using synthetic progress.sav and JKSV .zip buffers."""
 from __future__ import annotations
 
+import json
 import io
 import struct
 import sys
@@ -189,8 +190,97 @@ def test_moved_items() -> None:
     print("Moved item tests passed.")
 
 
+def test_quest_log() -> None:
+    h = save_parser.mmh3
+    items = save_parser.load_items(ROOT / "data" / "items.json")
+    quests = save_parser.load_quests(ROOT / "data" / "quests.json")
+    by = {q["id"]: q for q in quests}
+    assert len(by) == len(quests) and sum("mod" not in q for q in quests) == 253
+    for q in quests:
+        assert q["flag"] == h("Step_" + q["id"]) and q["name"] == q["name"].strip() != "", q["id"]
+        assert q["kind"] in ("main", "adventure", "shrine", "side")
+        for t in (t for at in q["steps"].values() for t in at):
+            assert abs(t["x"]) <= 6000 and abs(t["z"]) <= 5000 and t["layer"] == save_parser.layer_at(t["y"]), (q["id"], t)
+            save_parser._holds(t.get("off", [["on", 1]]), {})
+
+    def log(**steps):
+        raw = build_synthetic_save([(by[q]["flag"], h(v)) for q, v in steps.items()], [])
+        got = save_parser.parse_save_bytes(raw, items, None, quests)["quests"]
+        return got["total"], {q["id"]: q for q in got["started"]}
+
+    assert log() == (0, {})
+    total, got = log(HotSpringEgg="FindHotSpring", GoronPond="NotReady", AmberCollector="Ready", BuildHouse="Complete")
+    assert total == 4 and set(got) == {"HotSpringEgg", "BuildHouse"}
+    egg = got["HotSpringEgg"]
+    assert egg["name"] == "Simmerstone Springs" and egg["kind"] == "side" and not egg["done"] and "mod" not in egg
+    assert egg["at"] == by["HotSpringEgg"]["steps"][str(h("FindHotSpring"))] and len(egg["at"]) == 1
+    assert got["BuildHouse"]["done"] and got["BuildHouse"]["at"] == []
+
+    # Which step it is on, and the written help has a line for every step.
+    assert (egg["step"], egg["of"]) == (1, 1) and got["BuildHouse"]["step"] == got["BuildHouse"]["of"] > 1
+    assert log(HuntSalmon="Report")[1]["HuntSalmon"]["step"] == 2 and log(HuntSalmon="Nowhere")[1]["HuntSalmon"]["step"] == 0
+    guide = json.loads((ROOT / "public" / "quest_guide.json").read_text(encoding="utf-8"))
+    for q, lines in guide.items():
+        assert len(lines) == len(by[q]["order"]) and all(x.strip() for x in lines), q
+
+    # Eight villagers to visit: it leads to the ones who did not get anything yet.
+    vote = by["Hateno_VillageMayorElection"]
+    who = vote["parts"]["all"]
+    assert len(who) == vote["parts"]["last"] == 8 < len(vote["order"])
+    def visit(step, given):
+        raw = build_synthetic_save([(vote["flag"], h(step))] + [(p["flag"], 1) for p in given], [])
+        return save_parser.parse_save_bytes(raw, items, None, quests)["quests"]["started"][0]
+    got_some = visit("Step07", who[2:])
+    assert [t["name"] for t in got_some["at"]] == [p["name"] for p in who[:2]] and sum(p["done"] for p in got_some["parts"]) == 6
+    assert "parts" not in visit("Step09", who) and "name" not in visit("Step09", who)["at"][0]
+
+    # The regional quest leads to the regions that are not done yet.
+    four = lambda **more: [t["name"] for t in log(SurveyOfFourVillages="2ndSageClear", **more)[1]["SurveyOfFourVillages"]["at"]]
+    assert four() == ["Rito Village", "Goron City", "Gerudo Town", "Zora's Domain"]
+    assert four(SageOfFire="Complete", SageOfWind="Complete", SageOfZora="GoToBossArea") == ["Gerudo Town", "Zora's Domain"]
+
+    # What can be started, and where; a quest that still waits for something is not named.
+    raw = build_synthetic_save([(by["HotSpringEgg"]["flag"], h("Ready")), (by["GoronPond"]["flag"], h("NotReady"))], [])
+    now = save_parser.parse_save_bytes(raw, items, None, quests)["quests"]
+    assert now["total"] == 2 and now["started"] == [] and [q["id"] for q in now["ready"]] == ["HotSpringEgg"]
+    assert now["ready"][0]["now"] == save_parser.QUEST_READY  # with the flag, what a skipped start is called on the Switch
+    assert now["ready"][0]["who"] == "Kima" and len(now["ready"][0]["at"]) == 1 and not now["ready"][0]["done"]
+    assert sum(not q["start"]["at"] for q in quests) == 2
+    for t in (t for q in quests for t in q["start"]["at"]):
+        assert abs(t["x"]) <= 6000 and abs(t["z"]) <= 5000 and t["layer"] == save_parser.layer_at(t["y"]), t
+
+    # Every such list: its steps exist, each part done takes it off, and with all done the quest's own place is left.
+    lists = [q for q in quests if "parts" in q]
+    assert len(lists) == 6
+    for q in lists:
+        parts, step = q["parts"], q["order"][q["parts"]["first"] - 1]
+        assert 1 <= parts["first"] <= parts["last"] <= len(q["order"]) and len({p["name"] for p in parts["all"]}) == len(parts["all"])
+        on = [(by[p["quest"]]["flag"], h("Complete")) if "quest" in p else (p["flag"], 1) for p in parts["all"]]
+        for n in range(len(on) + 1):
+            raw = build_synthetic_save([(q["flag"], step), *on[:n]], [])
+            now = next(x for x in save_parser.parse_save_bytes(raw, items, None, quests)["quests"]["started"] if x["id"] == q["id"])
+            assert sum(p["done"] for p in now["parts"]) == n, q["id"]
+            assert [t.get("name") for t in now["at"]] == [p["name"] for p in parts["all"][n:]] or (n == len(on) and all("name" not in t for t in now["at"])), q["id"]
+
+    # A mod's own quest name shows once the save has that mod.
+    overlay = save_parser.load_mods(ROOT / "data" / "mods.json")
+    flags = {m["id"]: m["flags"][0] for m in overlay["mods"]}
+    renamed = [q for q in quests if "names" in q]
+    assert renamed and all(set(q["names"]) <= set(flags) and q["name"] not in q["names"].values() for q in renamed)
+    for q in renamed:
+        for on, want in ((None, q["name"]), *q["names"].items()):
+            raw = build_synthetic_save([(q["flag"], h("Complete"))] + ([(flags[on], 0)] if on else []), [])
+            assert save_parser.parse_save_bytes(raw, items, overlay, quests)["quests"]["started"][0]["name"] == want
+
+    assert save_parser._holds([["on", 5], "not", ["in", 6, [7, 8]], "and"], {6: 8})
+    assert not save_parser._holds([["on", 5], "not", ["in", 6, [7, 8]], "and"], {5: 1, 6: 8})
+    assert save_parser._holds([["on", 5], ["in", 6, [7]], "or"], {5: 1})
+    print("Quest log tests passed.")
+
+
 if __name__ == "__main__":
     test_parse_raw_and_zip()
     test_mod_overlay()
     test_quest_chests_and_stamps()
     test_moved_items()
+    test_quest_log()

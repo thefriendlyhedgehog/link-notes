@@ -36,7 +36,7 @@
     <!-- Main Tab Views -->
     <main class="views">
       <!-- 0. HOME LAUNCHER (Link Notes Grid) -->
-      <section id="view-home" class="view active">
+      <section id="view-home" class="view scrollable active">
         <div class="home-shell">
           <div class="home-title-bar">
             <div class="title-switcher" role="tablist" aria-label="Game Title">
@@ -52,6 +52,8 @@
             <div class="home-hero-title">TEARS OF THE KINGDOM</div>
             <div class="home-hero-badge">Nintendo Switch 2 Edition</div>
           </div>
+
+          <div class="goal-card check-row hidden"></div>
 
           <div class="launcher-grid">
             <button class="launcher-tile tile-map" data-go-tab="nav">
@@ -131,7 +133,20 @@
               </span>
               <span class="tile-label">Photo Studio</span>
             </button>
-            <button class="launcher-tile tile-notes" data-go-tab="notes">
+            <button class="launcher-tile tile-quests" data-go-tab="notes" data-subtab="quests">
+              <span class="tile-icon">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <path d="M2 18Q18 28 34 16T62 26M2 46Q18 36 34 50T62 40M18 2Q28 18 14 36T26 62M46 2Q36 22 50 40T38 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
+                  <!-- Rolled quest scroll with a mark -->
+                  <path d="M18 16h28v32H18z" fill="#fff1b0" stroke="#c89e46" stroke-width="1.5"/>
+                  <rect x="13" y="12" width="38" height="7" rx="3.5" fill="#f2d58b" stroke="#c89e46" stroke-width="1.5"/>
+                  <rect x="13" y="45" width="38" height="7" rx="3.5" fill="#f2d58b" stroke="#c89e46" stroke-width="1.5"/>
+                  <path d="M32 21.5l3.6 3.9-1.9 9.6h-3.4l-1.9-9.6zM32 37l2.7 2.7-2.7 2.7-2.7-2.7z" fill="#1c8f7b"/>
+                </svg>
+              </span>
+              <span class="tile-label">Quests</span>
+            </button>
+            <button class="launcher-tile tile-notes" data-go-tab="notes" data-subtab="my-notes">
               <span class="tile-icon">
                 <svg viewBox="0 0 64 64" fill="none">
                   <path d="M2 24Q16 14 32 22T62 12M2 48Q20 38 36 50T62 42M22 2Q14 20 26 40T18 62M46 2Q54 22 42 40T50 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
@@ -299,13 +314,15 @@
       <!-- 2. NOTES & CHECKLIST TAB -->
       <section id="view-notes" class="view scrollable">
         <div class="page-pad">
+          <div class="goal-card check-row hidden"></div>
           <div class="subtabs">
-            <button class="subtab-btn active" data-subtab="my-notes">My Map Notes</button>
-            <button class="subtab-btn" data-subtab="checklist">100% Checklist</button>
+            <button class="subtab-btn active" data-subtab="checklist">100% Checklist</button>
+            <button class="subtab-btn" data-subtab="quests">Quests</button>
+            <button class="subtab-btn" data-subtab="my-notes">My Map Notes</button>
           </div>
 
           <!-- Sub-tab: My Map Notes -->
-          <div id="subtab-my-notes">
+          <div id="subtab-my-notes" class="hidden">
             <div class="sync-card">
               <h3>Personal Hyrule Notes</h3>
               <p class="muted">
@@ -316,8 +333,32 @@
             <div id="notes-list" class="checklist-list"></div>
           </div>
 
+          <!-- Sub-tab: Quests -->
+          <div id="subtab-quests" class="hidden">
+            <div id="quest-page" class="hidden"></div>
+            <div id="quest-overview">
+            <div class="checklist-controls">
+              <input id="quest-search" type="search" placeholder="Filter quests by name..." />
+              <select id="quest-kind" aria-label="Quest type">
+                <option value="all">All Quests</option>
+                <option value="main">Main Quests</option>
+                <option value="adventure">Side Adventures</option>
+                <option value="shrine">Shrine Quests</option>
+                <option value="side">Side Quests</option>
+              </select>
+              <select id="quest-status" aria-label="Quest progress">
+                <option value="active">Under Way</option>
+                <option value="ready">Can Start Now</option>
+                <option value="done">Complete</option>
+              </select>
+            </div>
+            <div class="checklist-summary" id="quest-summary"></div>
+            <div id="quest-list" class="checklist-list"></div>
+            </div>
+          </div>
+
           <!-- Sub-tab: 100% Checklist -->
-          <div id="subtab-checklist" class="hidden">
+          <div id="subtab-checklist">
             <div class="checklist-controls">
               <input id="checklist-search" type="search" placeholder="Filter checklist by name or region..." />
               <select id="checklist-cat"></select>
@@ -597,8 +638,8 @@ port=8766</pre>
         <span>Map</span>
       </button>
       <button class="tab-btn" data-tab="notes">
-        <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="t" d="M12 2.8A7.2 7.2 0 0 1 19.2 10C19.2 15.2 12 21.4 12 21.4S4.8 15.2 4.8 10A7.2 7.2 0 0 1 12 2.8Z"/><path fill="currentColor" stroke="none" d="M12 6.2L15.2 10L12 13.8L8.8 10Z"/></svg></span>
-        <span>Notes</span>
+        <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="t" d="M6 3.2H18A1.6 1.6 0 0 1 19.6 4.8V19.2A1.6 1.6 0 0 1 18 20.8H6A1.6 1.6 0 0 1 4.4 19.2V4.8A1.6 1.6 0 0 1 6 3.2Z"/><path d="M7.4 8.2L8.7 9.5L11 7M7.4 14.8L8.7 16.1L11 13.6M13.6 8.6H16.6M13.6 15.2H16.6"/></svg></span>
+        <span>Checklist</span>
       </button>
       <button class="tab-btn" data-tab="data">
         <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.4 2.8L10.8 8.2M15.6 2.8L13.2 8.2"/><circle class="t" cx="12" cy="14.6" r="6.6"/><path fill="currentColor" stroke="none" d="M12 10.6L13.1 13.5L16 14.6L13.1 15.7L12 18.6L10.9 15.7L8 14.6L10.9 13.5Z"/></svg></span>

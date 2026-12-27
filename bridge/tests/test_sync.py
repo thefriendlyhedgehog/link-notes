@@ -12,6 +12,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path[:0] = [str(REPO / "server"), str(REPO / "server" / "tests"), str(REPO / "overlay" / "tools")]
 import build_chests  # noqa: E402
+import build_koroks  # noqa: E402
+import build_quests  # noqa: E402
 import save_parser as sp  # noqa: E402
 from test_parser import build_synthetic_save  # noqa: E402
 
@@ -64,6 +66,8 @@ def main() -> None:
         for part, file in (("net", "net"), ("save-scan", "save_scan"), ("spool", "spool")):
             (tmp / f"{file}.inc").write_text(src.split(f"/* [{part}] */")[1].split(f"/* [/{part}] */")[0])
         (tmp / "mod_flags.h").write_text(build_chests.flags_header(*build_chests.load()))
+        (tmp / "quest_flags.h").write_text(build_quests.flags_header(build_quests.load()[0]))
+        (tmp / "korok_flags.h").write_text(build_koroks.flags_header(*build_koroks.load()))
         subprocess.run(["cc", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                         f"-I{tmp}", f"-I{REPO / 'bridge'}", str(HERE / "sync_harness.c"), "-o", str(tmp / "sync")], check=True)
         mount, sd = tmp / "mount", tmp / "sd"

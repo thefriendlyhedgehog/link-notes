@@ -11,6 +11,8 @@ KAIHEN=${LIBKAIHEN:-../../ultrahand-update-20261222/src/libkaihen}
 [ -f "$LIB/ultrahand_switch2.mk" ] || { echo "no Switch 2 libultrahand at $LIB" >&2; exit 1; }
 
 python3 tools/build_chests.py --bin data/chests.bin
+python3 tools/build_quests.py --bin data/quests.bin
+python3 tools/build_koroks.py --bin data/koroks.bin
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/lib/libultrahand" "$stage/link"

@@ -32,7 +32,9 @@ DATA_DIR = ROOT / "data"
 DATA_PATH = DATA_DIR / "items.json"
 ACTOR_NAMES_PATH = DATA_DIR / "actor_names.json"
 MODS_PATH = DATA_DIR / "mods.json"
+QUESTS_PATH = DATA_DIR / "quests.json"
 NOTES_PATH = DATA_DIR / "notes.json"
+CHOICE_PATH = DATA_DIR / "choice.json"
 NOTES_AUDIO_DIR = DATA_DIR / "notes_audio"
 NOTE_AUDIO_TYPES = ("audio/webm", "audio/ogg", "audio/mp4")
 NOTE_AUDIO_MAX = 8 * 1024 * 1024
@@ -205,6 +207,83 @@ def _sanitize_tsv_field(val: Any, max_len: int = 63) -> str:
     return re.sub(r"[\t\r\n]+", " ", str(val or "")).strip()[:max_len]
 
 
+class Choice:
+    """What the player follows, shared with the overlay on the Switch (LnChoicePacket in bridge/overlay_link.h).
+
+    Every change gets a higher number, even ones from here and odd ones from the Switch: the newest
+    counts on both. Same rules as android/.../Choice.java."""
+
+    MAX_SKIPS = 64
+    LIMITS = {"goal": 0xFFFFFFFF, "only": 8, "kinds": 255}
+
+    def __init__(self, saved: Any = None) -> None:
+        self.rev = 0
+        self.values: dict[str, Any] = {"goal": 0, "only": 0, "kinds": 255, "skips": []}
+        self.answered = 0.0
+        if isinstance(saved, dict):
+            try:
+                self._set(saved, saved.get("rev", 0))
+                if "v" not in saved:  # from before Addison's signs had a switch: they start switched on
+                    self.values["kinds"] |= 128
+            except (ValueError, TypeError):
+                pass
+
+    def _set(self, o: dict[str, Any], rev: Any) -> None:
+        """Takes the fields that `o` has. Nothing changes when one of them makes no sense."""
+        new = {k: int(o.get(k, self.values[k])) for k in self.LIMITS}
+        if any(not 0 <= new[k] <= top for k, top in self.LIMITS.items()) or not 0 <= int(rev) <= 0xFFFFFFFF:
+            raise ValueError("out of range")
+        skips = list(o.get("skips", self.values["skips"]))[-self.MAX_SKIPS:]
+        if not all(isinstance(s, str) and re.fullmatch("[0-9a-f]{16}", s) for s in skips):
+            raise ValueError("not a key")
+        self.values = {**new, "skips": skips}
+        self.rev = int(rev)
+
+    def change(self, o: dict[str, Any]) -> bool:
+        """A change made in the app: whole fields, or one step that leaves the rest as it is here, where the
+        Switch may have changed it since the app looked. `skip` is one key, `unskip` a quest's flag in hex
+        (all its places), `on` and `off` are bits of `kinds`."""
+        before = self.values
+        o = dict(o)
+        if "skip" in o or "unskip" in o:
+            key, gone = o.get("skip"), o.get("unskip")
+            if "skips" in o or (gone is not None and not re.fullmatch("[0-9a-f]{8}", gone)):
+                raise ValueError("bad skip")
+            skips = [s for s in before["skips"] if gone is None or not s.startswith(gone)]
+            o["skips"] = skips if "skip" not in o or key in skips else [*skips, key]
+        if "on" in o or "off" in o:
+            on, off = int(o.get("on", 0)), int(o.get("off", 0))
+            if "kinds" in o or on < 0 or off < 0:
+                raise ValueError("bad kinds")
+            o["kinds"] = (before["kinds"] | on) & ~off
+        self._set(o, self.rev)
+        if self.values == before:
+            return False
+        self.rev += 1 if self.rev % 2 else 2
+        return True
+
+    def take(self, o: dict[str, Any]) -> bool:
+        """The Switch's copy. True when it is newer and was taken."""
+        if int(o.get("rev", 0)) <= self.rev:
+            return False
+        self._set(o, o["rev"])
+        return True
+
+    def answer(self, theirs: int, token: str, now: float) -> str | None:
+        """What to answer when the Switch says which number it has. At most once a second."""
+        if theirs == self.rev or 0 <= now - self.answered < 1:
+            return None
+        self.answered = now
+        if theirs > self.rev:
+            return f"LNWANT\ntoken={token}\n"
+        v = self.values
+        return (f"LNCHOICE\ntoken={token}\nrev={self.rev:x}\ngoal={v['goal']:x}\nonly={v['only']:x}\n"
+                f"kinds={v['kinds']:x}\nskips={','.join(v['skips'])}\n")
+
+    def json(self) -> dict[str, Any]:
+        return {"rev": self.rev, **self.values}
+
+
 class AppState:
     """Thread-safe container for TOTK items, active save state, notes/sharing, and UDP telemetry."""
 
@@ -213,6 +292,7 @@ class AppState:
         self.items: list[dict[str, Any]] = save_parser.load_items(DATA_PATH)
         self.items_json_bytes: bytes = DATA_PATH.read_bytes()
         self.overlay: dict[str, Any] = save_parser.load_mods(MODS_PATH)
+        self.quests: list[dict[str, Any]] = save_parser.load_quests(QUESTS_PATH)
         self.overlay_json_bytes: bytes = json.dumps(self.overlay, ensure_ascii=False).encode("utf-8")
         self.summary: dict[str, Any] = save_parser.empty_summary(self.items, self.overlay)
         self.last_sync: dict[str, Any] = {"method": None, "filename": None, "timestamp": None}
@@ -239,6 +319,7 @@ class AppState:
         self.autobuilds: list[dict[str, Any]] = _read_json_list(AUTOBUILDS_PATH)
         self.photos: list[dict[str, Any]] = _read_json_list(PHOTOS_PATH)
         self.live_flags: dict[str, Any] = _read_json_dict(LIVE_FLAGS_PATH)
+        self.choice = Choice(_read_json_dict(CHOICE_PATH))
         self.token, self.sessions = _load_auth()
         self.pair_code: str | None = None
         self.pair_code_expires: float = 0.0
@@ -278,7 +359,7 @@ class AppState:
         )
         for p in files:
             try:
-                parsed = save_parser.parse_save_bytes(p.read_bytes(), self.items, self.overlay)
+                parsed = save_parser.parse_save_bytes(p.read_bytes(), self.items, self.overlay, self.quests)
                 self.summary = parsed
                 mtime = p.stat().st_mtime
                 self.last_sync = {
@@ -302,7 +383,7 @@ class AppState:
                 continue
 
     def apply_save(self, raw_bytes: bytes, filename: str, method: str) -> dict[str, Any]:
-        parsed = save_parser.parse_save_bytes(raw_bytes, self.items, self.overlay)
+        parsed = save_parser.parse_save_bytes(raw_bytes, self.items, self.overlay, self.quests)
         safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename).name) or "progress.sav"
         if safe_name.startswith("live_slot_"):
             dest = SAVES_DIR / "latest_live_progress.sav"
@@ -921,8 +1002,17 @@ def udp_listener(udp_port: int) -> None:
                         str(payload.get("hex") or ""),
                         int(payload.get("bits") or 0),
                     )
+                elif payload.get("type") == "choice":
+                    with STATE.lock:
+                        if STATE.choice.take(payload):
+                            _write_json_list(CHOICE_PATH, {**STATE.choice.json(), "v": 2})
                 else:
                     STATE.update_live(payload, from_udp=True)
+                    if "ch" in payload:
+                        with STATE.lock:
+                            answer = STATE.choice.answer(int(payload["ch"]), STATE.token, time.time())
+                        if answer:
+                            sock.sendto(answer.encode("utf-8"), addr)
         except Exception:
             continue
 
@@ -1171,11 +1261,17 @@ class NotesHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._send_json(200, STATE.get_state())
             return
+        if path == "/api/choice":
+            with STATE.lock:
+                chosen = STATE.choice.json()
+            self._send_json(200, chosen)
+            return
         if path == "/api/live":
             with STATE.lock:
                 live = dict(STATE.live)
                 live["save_ts"] = STATE.last_sync.get("timestamp")
                 live["sharing_rev"] = STATE.sharing_rev
+                live["choice_rev"] = STATE.choice.rev
                 rem = STATE.switch_pair_expires - time.time()
                 live["pair_window_sec"] = int(math.ceil(rem)) if rem > 0 else 0
             self._send_json(200, live)
@@ -1406,6 +1502,17 @@ class NotesHandler(BaseHTTPRequestHandler):
                 self._send_json(200, state)
             except (save_parser.SaveError, *ftplib.all_errors, OSError) as exc:
                 self._send_json(502, {"error": f"Switch 2 FTP sync failed: {exc}"})
+            return
+
+        if path == "/api/choice":
+            try:
+                with STATE.lock:
+                    if STATE.choice.change(json.loads(body.decode("utf-8"))):
+                        _write_json_list(CHOICE_PATH, {**STATE.choice.json(), "v": 2})
+                    chosen = STATE.choice.json()
+                self._send_json(200, chosen)
+            except (ValueError, TypeError, AttributeError):
+                self._send_json(400, {"error": "Invalid choice"})
             return
 
         if path == "/api/live":

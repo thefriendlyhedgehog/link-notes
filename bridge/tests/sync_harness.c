@@ -14,6 +14,8 @@
 #include "net_harness.c"
 #undef main
 #include "mod_flags.h"
+#include "quest_flags.h"
+#include "korok_flags.h"
 #define HIDDEN
 #include "overlay_link.h"
 
@@ -28,6 +30,8 @@ static u32 g_seen_playtime[2][6], g_sync_pending = 1, g_state_pending;
 static int g_active_root = -1, g_active_file = -1, g_sock_fd = -1;
 static volatile u32 g_spool_again;
 static LnStateHeader g_state;
+static u32 g_quest_values[LN_MAX_WATCH];
+static u32 g_korok_found[LN_MAX_KOROKS / 32u];
 static u64 g_tick_freq = 1000000000u, g_later;
 static FILE *g_files[64];
 static u64 later_cntvct(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC) + g_later; }

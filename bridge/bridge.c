@@ -13,6 +13,8 @@
 #include "common/sdlog.h"
 #include "common/types.h"
 #include "mod_flags.h" /* generated, see Makefile */
+#include "quest_flags.h"
+#include "korok_flags.h"
 #include "overlay_link.h"
 
 typedef int s32;
@@ -212,6 +214,8 @@ static u32 g_sync_pending = 1;
 static u32 g_state_pending;       /* overlay state file is older than the save */
 static u32 g_state_checked;
 static LnStateHeader g_state;
+static u32 g_quest_values[LN_MAX_WATCH]; /* as in the last save, for the state file */
+static u32 g_korok_found[LN_MAX_KOROKS / 32u];
 static u64 g_last_sync_scan_tick;
 static u32 g_commit_hooked;       /* the game tells when a save is finished */
 static volatile u32 g_spool_again; /* newly paired: send the last save once more */
@@ -787,7 +791,7 @@ static void poll_pair_discovery_locked(int fd) {
         }
     }
 
-    /* Check both :8767 beacon listener and ephemeral fd (non-blocking MSG_DONTWAIT=0x80) */
+    /* The :8767 beacon listener; read_inbox_locked reads the other socket. */
     char rx[256];
     if (g_pair_fd >= 0) {
         const s64 rlen = g_nn_recv(g_pair_fd, rx, sizeof(rx) - 1u, 0x80);
@@ -795,11 +799,6 @@ static void poll_pair_discovery_locked(int fd) {
             rx[rlen] = 0;
             if (handle_znpair_rx(rx, rlen)) return;
         }
-    }
-    const s64 rlen = g_nn_recv(fd, rx, sizeof(rx) - 1u, 0x80);
-    if (rlen > 7) {
-        rx[rlen] = 0;
-        if (handle_znpair_rx(rx, rlen)) return;
     }
 
     if (g_last_pair_tick && (now - g_last_pair_tick) < min_step) return;
@@ -828,6 +827,120 @@ static void poll_pair_discovery_locked(int fd) {
     g_nn_sendto(fd, ping, pos, 0, &baddr, sizeof(baddr));
 }
 
+/* [choice] */
+/* What the player follows, see LnChoicePacket. Changed only while g_udp_lock is held. */
+static LnChoicePacket g_choice = {.magic = LN_CHOICE_MAGIC};
+static u32 g_choice_for_phone, g_choice_for_overlay; /* 1 = to be sent */
+
+/* The line after `key` in a message from the phone, or 0. */
+static const char *choice_field(const char *msg, const char *key) {
+    for (const char *p = msg; *p; p++) {
+        if (p != msg && p[-1] != '\n') continue;
+        u32 i = 0;
+        while (key[i] && p[i] == key[i]) i++;
+        if (!key[i]) return p + i;
+    }
+    return 0;
+}
+
+/* At most 8 digits. Returns how many there were. */
+static u32 choice_hex(const char *p, u32 *out) {
+    u32 n = 0, v = 0;
+    for (; n < 8u; n++) {
+        const char c = p[n];
+        if (c >= '0' && c <= '9') v = v << 4 | (u32)(c - '0');
+        else if (c >= 'a' && c <= 'f') v = v << 4 | (u32)(c - 'a' + 10);
+        else break;
+    }
+    *out = v;
+    return n;
+}
+
+/* Text from the phone, all numbers in hex: "LNCHOICE", or "LNWANT" when it asks for ours. */
+static void choice_from_phone(const char *msg) {
+    const char *tok = choice_field(msg, "token=");
+    u32 i = 0;
+    if (!tok || !g_token[0]) return;
+    while (g_token[i] && tok[i] == g_token[i]) i++;
+    if (g_token[i] || (tok[i] && tok[i] != '\n')) return;
+    if (msg[2] == 'W') {
+        g_choice_for_phone = 1;
+        return;
+    }
+    static LnChoicePacket in;
+    kh_memset(&in, 0, sizeof(in));
+    in.magic = LN_CHOICE_MAGIC;
+    static const char *const keys[] = {"rev=", "goal=", "only=", "kinds="};
+    u32 *const to[] = {&in.rev, &in.goal, &in.only, &in.kinds};
+    for (i = 0; i < 4u; i++) {
+        const char *v = choice_field(msg, keys[i]);
+        if (!v || !choice_hex(v, to[i])) return;
+    }
+    const char *s = choice_field(msg, "skips=");
+    for (; s && in.count < LN_MAX_SKIPS; s += 16) {
+        if (*s == ',') s++;
+        if (choice_hex(s, &in.skip[in.count][0]) != 8u || choice_hex(s + 8, &in.skip[in.count][1]) != 8u) break;
+        in.count++;
+    }
+    if (in.rev <= g_choice.rev || !ln_choice_ok(&in, LN_CHOICE_SIZE(in.count))) return;
+    kh_memcpy(&g_choice, &in, sizeof(in));
+    g_choice_for_overlay = 1;
+}
+
+static u32 choice_cookie(void) {
+    static u32 cookie;
+    while (!cookie) cookie = (u32)(read_cntvct() * 0x9e3779b97f4a7c15ULL >> 32);
+    return cookie;
+}
+
+/* Answers from the phone and the overlay, without waiting. */
+static void read_inbox_locked(int fd) {
+    static union { char text[1400]; LnChoicePacket choice; } rx;
+    for (u32 i = 0; g_nn_recv && i < 4u; i++) {
+        const s64 n = g_nn_recv(fd, rx.text, sizeof(rx.text) - 1u, 0x80 /* MSG_DONTWAIT */);
+        if (n <= 7) return;
+        rx.text[n] = 0;
+        if (ln_choice_ok(&rx.choice, n)) {
+            if (rx.choice.cookie != choice_cookie() || rx.choice.rev <= g_choice.rev) continue;
+            kh_memcpy(&g_choice, &rx.choice, (u32)n);
+            g_choice_for_phone = 1;
+        } else if (rx.text[0] == 'L' && rx.text[1] == 'N' && (rx.text[2] == 'C' || rx.text[2] == 'W')) {
+            choice_from_phone(rx.text);
+        } else if (!g_token[0] || g_http_fail_streak >= 2u) {
+            handle_znpair_rx(rx.text, n);
+        }
+    }
+}
+
+static u32 append_hex(char *d, u32 p, u32 cap, u32 v) {
+    for (int at = 28; at >= 0 && p + 1u < cap; at -= 4) d[p++] = "0123456789abcdef"[v >> at & 15u];
+    return p;
+}
+
+static u32 choice_json(char *d, u32 cap) {
+    u32 p = append_str(d, 0, cap, "{\"type\":\"choice\",\"rev\":");
+    p = append_u32(d, p, cap, g_choice.rev);
+    p = append_str(d, p, cap, ",\"goal\":");
+    p = append_u32(d, p, cap, g_choice.goal);
+    p = append_str(d, p, cap, ",\"only\":");
+    p = append_u32(d, p, cap, g_choice.only);
+    p = append_str(d, p, cap, ",\"kinds\":");
+    p = append_u32(d, p, cap, g_choice.kinds);
+    p = append_str(d, p, cap, ",\"skips\":[");
+    for (u32 i = 0; i < g_choice.count; i++) {
+        p = append_str(d, p, cap, i ? ",\"" : "\"");
+        p = append_hex(d, p, cap, g_choice.skip[i][0]);
+        p = append_hex(d, p, cap, g_choice.skip[i][1]);
+        p = append_str(d, p, cap, "\"");
+    }
+    p = append_str(d, p, cap, "],\"tok\":\"");
+    p = append_str(d, p, cap, g_token);
+    p = append_str(d, p, cap, "\"}");
+    d[p] = 0;
+    return p;
+}
+/* [/choice] */
+
 static void send_udp_packet(const char *msg, u32 len) {
     if (!g_nn_socket || !g_nn_sendto) return;
 
@@ -848,6 +961,7 @@ static void send_udp_packet(const char *msg, u32 len) {
     }
     const int fd = g_sock_fd;
     if (fd >= 0) {
+        read_inbox_locked(fd);
         if (!g_token[0] || g_http_fail_streak >= 2u) {
             poll_pair_discovery_locked(fd);
         }
@@ -1124,10 +1238,33 @@ static void scan_save_files(void) {
     }
 }
 
-/* Copy what the overlay needs from the active save: mod flags, saved position, opened GUIDs.
+/* Place of a flag in a sorted list, or -1. */
+static int find_flag(const u32 *flags, u32 n, u32 flag) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        const u32 mid = lo + (hi - lo) / 2u;
+        if (flags[mid] < flag) lo = mid + 1u;
+        else hi = mid;
+    }
+    return lo < n && flags[lo] == flag ? (int)lo : -1;
+}
+
+#define LN_KOROK_CLEAR 1654019904u /* "Clear": the korok reached its friend */
+static void set_korok(u32 *found, u32 i) { found[i / 32u] |= 1u << (i % 32u); }
+
+/* Copy what the overlay needs from the active save: mod flags, quests, koroks, saved position, opened GUIDs.
  * Uses g_io_buf, so g_sync_busy must be held. */
 static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
+    _Static_assert(ARRAY_LEN(k_quest_flags) <= LN_MAX_QUESTS, "too many quests");
+    _Static_assert(ARRAY_LEN(k_quest_flags) + ARRAY_LEN(k_quest_switches) <= LN_MAX_WATCH, "too many quest flags");
     kh_memset(&g_state, 0, sizeof(g_state));
+    _Static_assert(ARRAY_LEN(k_korok_hidden) + ARRAY_LEN(k_korok_friends) <= LN_MAX_KOROKS, "too many koroks");
+    kh_memset(g_quest_values, 0, sizeof(g_quest_values));
+    kh_memset(g_korok_found, 0, sizeof(g_korok_found));
+    g_state.korok_table_id = LN_KOROK_TABLE_ID;
+    g_state.korok_count = ARRAY_LEN(k_korok_hidden) + ARRAY_LEN(k_korok_friends);
+    g_state.quest_table_id = LN_QUEST_TABLE_ID;
+    g_state.quest_count = ARRAY_LEN(k_quest_flags) + ARRAY_LEN(k_quest_switches);
     g_state.version = LN_STATE_VERSION;
     g_state.slot = (u32)g_active_root;
     g_state.file = (u32)g_active_file;
@@ -1146,6 +1283,14 @@ static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
                 break;
             }
             if (u[i] == 0xC884818Du) pos_off = u[i + 1u]; /* PlayerStatus.SavePos */
+            int q = find_flag(k_quest_flags, ARRAY_LEN(k_quest_flags), u[i]);
+            if (q < 0 && (q = find_flag(k_quest_switches, ARRAY_LEN(k_quest_switches), u[i])) >= 0) q += (int)ARRAY_LEN(k_quest_flags);
+            if (q >= 0) g_quest_values[q] = u[i + 1u];
+            if ((q = find_flag(k_korok_hidden, ARRAY_LEN(k_korok_hidden), u[i])) >= 0) {
+                if (u[i + 1u]) set_korok(g_korok_found, (u32)q);
+            } else if ((q = find_flag(k_korok_friends, ARRAY_LEN(k_korok_friends), u[i])) >= 0) {
+                if (u[i + 1u] == LN_KOROK_CLEAR) set_korok(g_korok_found, ARRAY_LEN(k_korok_hidden) + (u32)q);
+            }
             for (u32 f = 0; f < ARRAY_LEN(k_need_flags); f++) {
                 if (u[i] == k_need_flags[f]) g_state.progress[f] = (LnProgress){u[i], u[i + 1u]};
             }
@@ -1182,6 +1327,13 @@ static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
         if (n < want / 8u) break;
         off += (s64)want;
     }
+
+    const u32 bytes = g_state.quest_count * 4u;
+    if (kh_sd_write_file(out, sizeof(g_state) + g_state.guid_count * 8ull, g_quest_values, bytes)) return 0;
+    sum = ln_fnv(sum, g_quest_values, bytes);
+    const u32 korok_bytes = (g_state.korok_count + 31u) / 32u * 4u;
+    if (kh_sd_write_file(out, sizeof(g_state) + g_state.guid_count * 8ull + bytes, g_korok_found, korok_bytes)) return 0;
+    sum = ln_fnv(sum, g_korok_found, korok_bytes);
 
     g_state.magic = LN_STATE_MAGIC;
     g_state.checksum = ln_fnv(sum, &g_state, sizeof(g_state));
@@ -1227,6 +1379,8 @@ static int overlay_state_is_current(void) {
     const int ok = bridge_sd_read_file(fh, 0, &g_state, sizeof(g_state));
     svc_close_handle(fh);
     return ok && g_state.magic == LN_STATE_MAGIC && g_state.version == LN_STATE_VERSION
+        && g_state.quest_table_id == LN_QUEST_TABLE_ID
+        && g_state.korok_table_id == LN_KOROK_TABLE_ID
         && g_state.slot < 2u && g_state.file < 6u && g_state.playtime
         && g_seen_playtime[g_state.slot][g_state.file] == g_state.playtime;
 }
@@ -1555,13 +1709,73 @@ static void send_to_overlay(const void *pkt, u32 size) {
     spin_unlock(&g_udp_lock);
 }
 
-/* Opened chests and quest progress straight from the running game, once a second. */
+/* Both are sent when something moved, and every third time for an overlay that was just opened.
+ * They return how many flags the game has. */
+/* The player's choices: when the phone changed them, and every third second for an overlay that was
+ * just opened or has newer ones. */
+static void send_choice_overlay(int due) {
+    static LnChoicePacket pkt;
+    static u32 waited;
+    spin_lock(&g_udp_lock);
+    if (due) waited++;
+    const int send = g_choice_for_overlay || waited >= 3u;
+    if (send) {
+        waited = g_choice_for_overlay = 0;
+        kh_memcpy(&pkt, &g_choice, sizeof(pkt));
+        pkt.cookie = choice_cookie();
+    }
+    spin_unlock(&g_udp_lock);
+    if (send) send_to_overlay(&pkt, LN_CHOICE_SIZE(pkt.count));
+}
+
+static u32 send_live_quests(u64 mgr) {
+    static LnQuestPacket now, sent;
+    static u32 waited;
+    const u32 n = ARRAY_LEN(k_quest_flags), all = n + ARRAY_LEN(k_quest_switches);
+    const u32 known = ln_read_flags(mgr, 0, k_quest_flags, n, now.value, 0);
+    if (!known) return 0;
+    ln_read_flags(mgr, 1, k_quest_switches, all - n, now.value + n, LN_UNKNOWN);
+    int moved = ++waited >= 3u;
+    for (u32 i = 0; i < all; i++) moved |= now.value[i] != sent.value[i];
+    if (!moved) return known;
+    now.magic = LN_QUEST_MAGIC;
+    now.table_id = LN_QUEST_TABLE_ID;
+    now.count = all;
+    kh_memcpy(&sent, &now, sizeof(sent));
+    waited = 0;
+    send_to_overlay(&now, 12u + all * 4u);
+    return known;
+}
+
+static u32 send_live_koroks(u64 mgr) {
+    static LnKorokPacket now, sent;
+    static u32 value[LN_MAX_KOROKS], waited;
+    const u32 n = ARRAY_LEN(k_korok_hidden), friends = ARRAY_LEN(k_korok_friends);
+    const u32 known = ln_read_flags(mgr, 1, k_korok_hidden, n, value, 0);
+    /* All or nothing: a korok that can't be read must not come back as not found. */
+    if (known != n || ln_read_flags(mgr, 0, k_korok_friends, friends, value + n, 0) != friends) return known;
+    kh_memset(now.found, 0, sizeof(now.found));
+    for (u32 i = 0; i < n + friends; i++)
+        if (i < n ? value[i] : value[i] == LN_KOROK_CLEAR) set_korok(now.found, i);
+    int moved = ++waited >= 3u;
+    for (u32 i = 0; i < ARRAY_LEN(now.found); i++) moved |= now.found[i] != sent.found[i];
+    if (!moved) return known + friends;
+    now.magic = LN_KOROK_MAGIC;
+    now.table_id = LN_KOROK_TABLE_ID;
+    kh_memcpy(&sent, &now, sizeof(sent));
+    waited = 0;
+    send_to_overlay(&now, sizeof(now));
+    return known + friends;
+}
+
+/* Opened chests, quests and koroks straight from the running game, once a second. */
 static void send_live_flags(u64 now) {
     static u64 last;
     static volatile u32 busy;
     if (last && (now - last) < (g_tick_freq ? g_tick_freq : 19200000ULL)) return;
     if (__atomic_exchange_n(&busy, 1u, __ATOMIC_ACQ_REL)) return;
     last = now;
+    send_choice_overlay(1);
     static LnLivePacket pkt;
     u32 found = 0;
     const u64 mgr = ln_flag_manager(g_modules[g_main_idx].base);
@@ -1571,15 +1785,19 @@ static void send_live_flags(u64 now) {
         for (u32 i = 0; i < ARRAY_LEN(k_need_flags); i++) pkt.progress[i] = ln_read_progress(mgr, k_need_flags[i]);
         send_to_overlay(&pkt, sizeof(pkt));
     }
+    const u32 koroks = mgr ? send_live_koroks(mgr) : 0;
+    const u32 known = mgr ? send_live_quests(mgr) : 0;
     u32 opened = 0; /* counted by hand: __builtin_popcount would call libgcc, which is not linked */
     for (u32 i = 0; i < ARRAY_LEN(k_chest_guids); i++) opened += (pkt.opened[i / 32u] >> (i % 32u)) & 1u;
     static u32 logged = ~0u;
-    const u32 seen = mgr ? (found << 16 | opened) : 0;
+    const u32 seen = mgr ? (found << 16 | opened) ^ known << 8 ^ koroks << 4 : 0;
     if (seen != logged) {
         logged = seen;
         log_x("porter: live flags known game=", mgr != 0);
         log_x(" chests=", found);
         log_x(" opened=", opened);
+        log_x(" quests=", known);
+        log_x(" koroks=", koroks);
         for (u32 i = 0; i < ARRAY_LEN(k_need_flags); i++) log_x(" quest=", pkt.progress[i]);
         log_s("\n");
         flush_log();
@@ -1601,6 +1819,26 @@ static void send_pos_overlay(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, con
 
 static int overlay_update_due(u64 now) {
     return !g_last_overlay_tick || (now - g_last_overlay_tick) >= (g_tick_freq ? g_tick_freq / 20u : 960000ULL);
+}
+
+/* Passes on what read_inbox_locked got. */
+static void share_choice(void) {
+    static char json[1536];
+    static volatile u32 busy;
+    if (__atomic_exchange_n(&busy, 1u, __ATOMIC_ACQ_REL)) return;
+    if (g_choice_for_overlay) send_choice_overlay(0);
+    u32 len = 0;
+    spin_lock(&g_udp_lock);
+    if (g_choice_for_phone && g_choice.rev) len = choice_json(json, sizeof(json));
+    g_choice_for_phone = 0;
+    spin_unlock(&g_udp_lock);
+    if (len) {
+        send_udp_packet(json, len);
+        log_x("porter: choices sent to the phone rev=", g_choice.rev);
+        log_s("\n");
+        flush_log();
+    }
+    __atomic_store_n(&busy, 0u, __ATOMIC_RELEASE);
 }
 
 static void send_pos_udp(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const char *layer) {
@@ -1631,12 +1869,15 @@ static void send_pos_udp(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const c
     pos = append_hundredths(json, pos, sizeof(json), fz);
     pos = append_str(json, pos, sizeof(json), ",\"layer\":\"");
     pos = append_str(json, pos, sizeof(json), layer);
-    pos = append_str(json, pos, sizeof(json), "\",\"tok\":\"");
+    pos = append_str(json, pos, sizeof(json), "\",\"ch\":"); /* the phone answers when it has another one */
+    pos = append_u32(json, pos, sizeof(json), g_choice.rev);
+    pos = append_str(json, pos, sizeof(json), ",\"tok\":\"");
     pos = append_str(json, pos, sizeof(json), g_token);
     pos = append_str(json, pos, sizeof(json), "\"}");
     json[pos] = 0;
 
     send_udp_packet(json, pos);
+    share_choice();
     static volatile u32 logged_pos;
     if (!__atomic_exchange_n(&logged_pos, 1u, __ATOMIC_ACQ_REL)) {
         log_s("porter: first pos UDP packet sent\n");

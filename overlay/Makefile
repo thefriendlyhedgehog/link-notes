@@ -1,4 +1,4 @@
-# Switch 2 only: make ounce. build.sh puts libultrahand in lib/ and packs data/chests.bin first.
+# Switch 2 only: make ounce. build.sh puts libultrahand in lib/ and packs data/*.bin first.
 .SUFFIXES:
 
 ifeq ($(strip $(DEVKITPRO)),)
@@ -8,9 +8,9 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(TOPDIR)/lib/libultrahand/ultrahand_rules.mk
 
-APP_TITLE   := Nearest Chests
+APP_TITLE   := Link Notes - Ovl
 APP_AUTHOR  := Link Notes
-APP_VERSION := 0.4.7
+APP_VERSION := 0.9.1
 TARGET      := nearest-chests
 BUILD       := build
 SOURCES     := source

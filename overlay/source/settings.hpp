@@ -2,7 +2,12 @@
 #pragma once
 #include <tesla.hpp>
 
+#include <cstdio>
+#include <cstdlib>
+
 #include "arrow.hpp"
+#include "choice.hpp"
+#include "quests.hpp"
 
 struct Settings {
     enum Corner { TopRight, BottomRight, TopLeft, BottomLeft, CornerCount };
@@ -17,10 +22,20 @@ struct Settings {
     static constexpr int ColorCount = sizeof(Colors) / sizeof(Colors[0]);
 
     bool onlyLayer = true;  // leave out chests on other layers
+    // What counts when the GPS leads to whatever is closest.
+    bool nearQuests = true, nearKoroks = true;
+    bool nearChests[chests::KindCount] = {true, true, true, true, true, true, true}; // by chests::Kind, the first is not used
+    static constexpr int NearCount = chests::KindCount + 1;
+    int nearOn() const { return nearQuests + nearKoroks + int(std::count(nearChests + 1, nearChests + chests::KindCount, true)); }
     bool turnArrow = true;  // arrow is relative to where Link looks, else north is up
     int corner = TopRight;
     int style = arrow::Link;
     int color = 0;
+    uint32_t goal = 0;      // flag of the quest the GPS follows, 0 = none
+    enum Follow { Anything = 0, AllChests = chests::Other + 1, Koroks, Addison, FollowCount }; // in between: one section of chests, see chests::Kind
+    int only = Anything;    // what the GPS leads to when it follows no quest
+
+    int chestKind() const { return only == Addison ? int(chests::Addison) : only >= AllChests ? int(chests::All) : only; }
 
     tsl::Color arrowColor() const {
         const Color &c = Colors[color ? color : 1 + style]; // gold, green and blue are in the order of the styles
@@ -29,20 +44,90 @@ struct Settings {
 
     void load() {
         onlyLayer = get("only_layer") != "0";
+        nearKoroks = get("koroks") != "0";
+        nearQuests = get("near_quests") != "0";
+        for (int k = 1; k < chests::KindCount; k++) nearChests[k] = get(NearKey[k]) != "0";
         turnArrow = get("turn_arrow") != "0";
         corner = number("corner", CornerCount);
         style = number("arrow_style", arrow::StyleCount);
         color = number("arrow_color", ColorCount);
+        only = number("only", FollowCount);
+        goal = uint32_t(std::strtoul(get("goal").c_str(), nullptr, 10));
+        loadSkips();
+        shared.start(choices(), uint32_t(std::strtoul(get("choice").c_str(), nullptr, 10)));
     }
-    void save() const {
+    void save() {
+        write();
+        share();
+    }
+
+    // What the phone app has too.
+    choice::Shared shared;
+    void (*onShared)() = nullptr; // a shared choice was changed here
+    static_assert(FollowCount == LN_CHOICE_ONLYS && (1 << NearCount) - 1 == LN_CHOICE_KINDS && quests::Skips::Max == LN_MAX_SKIPS);
+
+    choice::Choices choices() const {
+        uint32_t kinds = nearQuests | nearKoroks << 1;
+        for (int k = 1; k < chests::KindCount; k++) kinds |= uint32_t(nearChests[k]) << (k + 1);
+        return {goal, uint32_t(only), kinds, skips.keys()};
+    }
+    void take(const choice::Choices &c) {
+        goal = c.goal;
+        only = int(c.only);
+        nearQuests = c.kinds & 1;
+        nearKoroks = c.kinds >> 1 & 1;
+        for (int k = 1; k < chests::KindCount; k++) nearChests[k] = c.kinds >> (k + 1) & 1;
+        skips.clear();
+        for (uint64_t key : c.skips) skips.add(key);
+        write();
+        writeSkips();
+        set("choice", std::to_string(shared.rev()));
+    }
+
+    // Skipped targets, in a file of their own.
+    quests::Skips skips;
+    void saveSkips() {
+        writeSkips();
+        share();
+    }
+
+private:
+    void share() {
+        if (!shared.note(choices())) return;
+        set("choice", std::to_string(shared.rev()));
+        if (onShared) onShared();
+    }
+    void write() const {
         set("only_layer", onlyLayer ? "1" : "0");
+        set("koroks", nearKoroks ? "1" : "0");
+        set("near_quests", nearQuests ? "1" : "0");
+        for (int k = 1; k < chests::KindCount; k++) set(NearKey[k], nearChests[k] ? "1" : "0");
         set("turn_arrow", turnArrow ? "1" : "0");
         set("corner", std::to_string(corner));
         set("arrow_style", std::to_string(style));
         set("arrow_color", std::to_string(color));
+        set("only", std::to_string(only));
+        set("goal", std::to_string(goal));
     }
 
-private:
+    void loadSkips() {
+        FILE *f = std::fopen(SkipFile, "rb");
+        if (!f) return;
+        uint64_t keys[quests::Skips::Max];
+        const size_t n = std::fread(keys, sizeof(keys[0]), quests::Skips::Max, f);
+        std::fclose(f);
+        for (size_t i = 0; i < n; i++) skips.add(keys[i]);
+    }
+    void writeSkips() const {
+        ult::createDirectory("sdmc:/config/nearest-chests/");
+        FILE *f = std::fopen(SkipFile, "wb");
+        if (!f) return;
+        std::fwrite(skips.keys().data(), sizeof(uint64_t), skips.keys().size(), f);
+        std::fclose(f);
+    }
+
+    static constexpr const char *NearKey[chests::KindCount] = {"", "near_outfits", "near_weapons", "near_old_maps", "near_wills", "near_other", "near_addison"};
+    static constexpr const char *SkipFile = "sdmc:/config/nearest-chests/skipped.bin";
     static constexpr const char *File = "sdmc:/config/nearest-chests/config.ini";
     static constexpr const char *Section = "nearest-chests";
     static int number(const char *key, int count) { // 0 when missing or out of range
