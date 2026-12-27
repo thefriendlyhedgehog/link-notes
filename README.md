@@ -7,18 +7,26 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 ## Screenshots
 
 ### Phone / Cover Screen
-| Home Launcher | Live Map & GPS | Play Data & Medals | Zero-Config Pairing |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/home.png" alt="Link Notes Home Launcher" width="210" /> | <img src="docs/screenshots/map.png" alt="Live Map and GPS Navigation" width="210" /> | <img src="docs/screenshots/playdata.png" alt="Play Data and Link Notes Medals" width="210" /> | <img src="docs/screenshots/pairing.png" alt="Zero-Config Switch 2 Pairing" width="210" /> |
+| Home & Next Stop | Quests | Quest Page |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/home.png" alt="Home screen with the card of what is being followed" width="210" /> | <img src="docs/screenshots/quests.png" alt="Quests page with What's Closest and its switches" width="210" /> | <img src="docs/screenshots/quest-page.png" alt="A quest with the step it is on and who is left to visit" width="210" /> |
+
+| Live Map & GPS | Play Data & Medals | Zero-Config Pairing |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/map.png" alt="Live Map and GPS Navigation" width="210" /> | <img src="docs/screenshots/playdata.png" alt="Play Data and Link Notes Medals" width="210" /> | <img src="docs/screenshots/pairing.png" alt="Zero-Config Switch 2 Pairing" width="210" /> |
 
 ### Tablet / Unfolded View
-| Live Map & Mod Chests | Filters & Detected Mods |
+| Home & Next Stop | Quests |
 | :---: | :---: |
-| <img src="docs/screenshots/unfolded-map.png" alt="Live map with a mod treasure chest selected" width="420" /> | <img src="docs/screenshots/unfolded-mods.png" alt="Map filters with detected mods" width="420" /> |
+| <img src="docs/screenshots/unfolded-home.png" alt="Link Notes home launcher with the card of what is being followed" width="420" /> | <img src="docs/screenshots/unfolded-quests.png" alt="Quests page with What's Closest and its switches" width="420" /> |
 
-| Play Data & Medals | Home Launcher |
+| Quest Page | Live Map & Mod Chests |
 | :---: | :---: |
-| <img src="docs/screenshots/unfolded-playdata.png" alt="Play data and medals" width="420" /> | <img src="docs/screenshots/unfolded-home.png" alt="Link Notes home launcher, connected to a Switch 2" width="420" /> |
+| <img src="docs/screenshots/unfolded-quest-page.png" alt="A quest with the step it is on and who is left to visit" width="420" /> | <img src="docs/screenshots/unfolded-map.png" alt="Map with a mod treasure chest selected" width="420" /> |
+
+| Filters & Detected Mods | Play Data & Medals |
+| :---: | :---: |
+| <img src="docs/screenshots/unfolded-mods.png" alt="Map filters with detected mods" width="420" /> | <img src="docs/screenshots/unfolded-playdata.png" alt="Play data and medals" width="420" /> |
 
 ---
 
