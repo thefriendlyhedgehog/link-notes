@@ -225,7 +225,7 @@
     if (!places.length) return noPlace(q);
     const p = places[0], near = placeName(p);
     return [
-      p.name ? `${places.length} left, next ${p.name}` : places.length > 1 ? `${places.length} places` : "",
+      p.name ? (q.parts ? `${places.length} left, next ${p.name}` : p.name) : places.length > 1 ? `${places.length} places` : "",
       p.layer.toUpperCase(),
       hasPosition() ? `${Math.round(distance2D(state.player, p))} m ${cardinalDir(bearingDeg(state.player, p))}` : `X:${p.x.toFixed(0)} Z:${p.z.toFixed(0)}`,
       near ? `near ${near}` : "",

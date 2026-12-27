@@ -65,3 +65,7 @@ Both are built with `make ounce` and need [ounce-devkit](https://github.com/ounc
 4. Open Ultrahand and start **Link Notes - Ovl**. The first time, run Ultrahand Reload so that it is listed.
 
 To undo, delete the `.ovl` and put the old `subsdk2` back.
+
+## Shared with the phone app
+
+The followed quest or section, *What to lead to* and the skipped targets are the same in the Link Notes app. Each change has a number (`LnChoicePacket` in `bridge/overlay_link.h`); the bridge puts its number in the position packets, and the choices themselves are sent only when the numbers differ. `bridge/tests/test_choice.py` runs all three sides together. The overlay and the bridge must be from the same version.
