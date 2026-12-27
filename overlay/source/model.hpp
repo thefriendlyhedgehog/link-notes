@@ -36,7 +36,7 @@ public:
     quests::State questState;
     std::vector<bool> modOn;           // by index into Table::mods
     bool haveQuests = false;           // the bridge has told how far they are
-    unsigned questChanges = 0;         // goes up when a quest moved
+    unsigned questChanges = 0;         // goes up when a quest moved, or another one is followed or skipped
     koroks::Table korokTable;
     koroks::State korokState;
     koroks::Guide korokGuide;

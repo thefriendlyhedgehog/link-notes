@@ -92,6 +92,7 @@ void lookAtChoice(const LnChoicePacket &p) {
     case choice::Shared::Take:
         if (c.goal != g_settings.goal || c.only != uint32_t(g_settings.only)) g_model.unpin();
         g_settings.take(c);
+        g_model.questChanges++; // an open GPS or list has to look for its places again
         break;
     case choice::Shared::Send: g_model.send(g_settings.shared); break;
     default: break;
