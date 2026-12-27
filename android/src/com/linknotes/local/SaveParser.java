@@ -345,19 +345,28 @@ public final class SaveParser {
             flagOf.put(quests.getJSONObject(i).getString("id"), (int) quests.getJSONObject(i).getLong("flag"));
         }
         int total = 0;
-        JSONArray started = new JSONArray();
+        JSONArray started = new JSONArray(), ready = new JSONArray();
         for (int i = 0; quests != null && i < quests.length(); i++) {
             JSONObject q = quests.getJSONObject(i);
             Integer now = table.get((int) q.getLong("flag"));
             if (now == null) continue; // a mod's quest, and this save does not have the mod
             total++;
-            if (now == QUEST_NOT_READY || now == QUEST_READY) continue;
+            if (now == QUEST_NOT_READY) continue;
             JSONObject entry = new JSONObject();
             for (String k : new String[] {"id", "name", "kind", "mod"}) if (q.has(k)) entry.put(k, q.getString(k));
             JSONObject names = q.optJSONObject("names");
             for (int j = mods.length() - 1; names != null && j >= 0; j--) { // the first listed mod wins
                 JSONObject m = mods.getJSONObject(j);
                 if (m.getBoolean("detected") && names.has(m.getString("id"))) entry.put("name", names.getString(m.getString("id")));
+            }
+            if (now == QUEST_READY) { // everything it waits for has happened: it can be started
+                JSONObject start = q.getJSONObject("start");
+                entry.put("done", false);
+                entry.put("start", true);
+                entry.put("who", start.optString("who", ""));
+                entry.put("at", start.getJSONArray("at"));
+                ready.put(entry);
+                continue;
             }
             boolean done = now == QUEST_COMPLETE;
             JSONArray at = new JSONArray();
@@ -401,6 +410,7 @@ public final class SaveParser {
         JSONObject out = new JSONObject();
         out.put("total", total);
         out.put("started", started);
+        out.put("ready", ready);
         return out;
     }
 

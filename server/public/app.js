@@ -181,6 +181,10 @@
   // --- Quests -----------------------------------------------------------------
   const QUEST_KINDS = { main: "Main Quest", adventure: "Side Adventure", shrine: "Shrine Quest", side: "Side Quest" };
   const QUEST_PIN = "M12 2.5l3.4 3.7-1.8 9.3h-3.2L8.6 6.2zM12 17l2.4 2.4-2.4 2.4-2.4-2.4z";
+  // Not started yet, but the game would let you.
+  const readyQuests = () => state.serverState?.quests?.ready || [];
+  const questById = (id) => startedQuests().find((q) => q.id === id) || readyQuests().find((q) => q.id === id);
+
   const startedQuests = () => state.serverState?.quests?.started || [];
 
   // The places the current step of a quest leads to, nearest to Link first.
@@ -191,8 +195,8 @@
       return own?.at.length ? { ...t, ...own.at[0], name: t.name, when: `Under way: ${own.name}` } : t;
     });
     const places = spots.map((t, i) => ({
-      ...t, y: t.y || undefined, quest: q.id, id: `quest:${q.id}:${i}`, title: q.name, tag: QUEST_KINDS[q.kind],
-      body: [q.mod ? `From ${q.mod}.` : "", t.name ? `Still to do: ${[t.name, t.when].filter(Boolean).join(". ")}.` : q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
+      ...t, y: t.y || undefined, quest: q.id, id: `quest:${q.id}:${i}`, title: q.name, tag: QUEST_KINDS[q.kind], starts: q.start ? { who: q.who } : undefined,
+      body: [q.mod ? `From ${q.mod}.` : "", q.start ? howToStart(q) : t.name ? `Still to do: ${[t.name, t.when].filter(Boolean).join(". ")}.` : q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
     }));
     return hasPosition() ? places.sort((a, b) => distance2D(state.player, a) - distance2D(state.player, b)) : places;
   }
@@ -208,8 +212,11 @@
     return best && itemDisplayName(best) === best.name ? best.name : "";
   }
 
-  function questWhere(places) {
-    if (!places.length) return "No fixed place for this step";
+  const noPlace = (q) => (q.start ? "Where it starts isn't known" : "No fixed place for this step");
+  const howToStart = (q) => (!q.at.length ? "You can start this quest, but the app doesn't know where." : q.who ? `Starts here, with ${q.who}.` : "This quest starts here.");
+
+  function questWhere(places, q) {
+    if (!places.length) return noPlace(q);
     const p = places[0], near = placeName(p);
     return [
       p.name ? `${places.length} left, next ${p.name}` : places.length > 1 ? `${places.length} places` : "",
@@ -229,7 +236,7 @@
   // One quest: the step it is on, the ones before it, and the later ones when asked for.
   function renderQuestPage() {
     const page = $("quest-page");
-    const q = startedQuests().find((x) => x.id === state.openQuest);
+    const q = questById(state.openQuest);
     page.classList.toggle("hidden", !q);
     $("quest-overview").classList.toggle("hidden", Boolean(q));
     page.replaceChildren();
@@ -255,19 +262,19 @@
 
     page.appendChild(smallButton("‹ All Quests", () => openQuestPage(null)));
     add("quest-title", q.name);
-    add("check-meta", [QUEST_KINDS[q.kind], q.mod, q.done ? "Complete" : at >= 0 ? `Step ${at + 1} of ${steps.length}` : "Under way"].filter(Boolean).join(" • "));
+    add("check-meta", [QUEST_KINDS[q.kind], q.mod, q.done ? "Complete" : q.start ? "Can start now" : at >= 0 ? `Step ${at + 1} of ${steps.length}` : "Under way"].filter(Boolean).join(" • "));
 
     const row = (label, text, kind) => {
       const el = add(`quest-step ${kind}`, "");
       add("quest-dot", label, el);
       const info = add("check-info", "", el);
-      if (kind === "now") add("goal-label", "NOW", info);
+      if (kind === "now") add("goal-label", q.start ? "TO START" : "NOW", info);
       add("quest-text", text, info);
       return info;
     };
     if (!q.done) {
-      const now = row(at >= 0 ? String(at + 1) : "•", guide[q.step - 1] || "No written help for this step yet. Your adventure log in the game says what to do.", "now");
-      add("check-meta", places.length ? questWhere(places) : "No fixed place for this step", now);
+      const now = row(at >= 0 ? String(at + 1) : "•", q.start ? howToStart(q) : guide[q.step - 1] || "No written help for this step yet. Your adventure log in the game says what to do.", "now");
+      add("check-meta", questWhere(places, q), now);
       const buttons = add("quest-buttons", "", now);
       if (places.length) buttons.appendChild(smallButton("Map", () => showSpot(questPlaces(q)[0])));
       buttons.appendChild(followButton({ type: "quest", id: q.id }));
@@ -303,12 +310,13 @@
     const all = startedQuests();
     const total = state.serverState?.quests?.total || 0;
     const done = all.filter((q) => q.done).length;
-    $("quest-summary").textContent = total ? `${done} of ${total} complete • ${all.length - done} under way` : "";
+    $("quest-summary").textContent = total ? `${done} of ${total} complete • ${all.length - done} under way • ${readyQuests().length} can start now` : "";
     const search = $("quest-search").value.trim().toLowerCase();
     const kind = $("quest-kind").value;
-    const wantDone = $("quest-status").value === "done";
-    const shown = all.filter((q) => q.done === wantDone && (kind === "all" || q.kind === kind) && q.name.toLowerCase().includes(search));
-    if (total && !wantDone && kind === "all" && !search) {
+    const status = $("quest-status").value;
+    const wantDone = status === "done", wantReady = status === "ready";
+    const shown = (wantReady ? readyQuests() : all.filter((q) => q.done === wantDone)).filter((q) => (kind === "all" || q.kind === kind) && q.name.toLowerCase().includes(search));
+    if (total && status === "active" && kind === "all" && !search) {
       const row = document.createElement("div");
       row.className = "check-row";
       row.innerHTML = `
@@ -324,14 +332,19 @@
       list.innerHTML = `<div class="muted">${total ? "No quests match." : "Quests show up here once a save is loaded."}</div>`;
       return;
     }
+    const placesOf = new Map(shown.map((q) => [q, questPlaces(q)]));
+    if (wantReady && hasPosition()) { // closest first, the ones without a place last
+      const far = (q) => (placesOf.get(q).length ? distance2D(state.player, placesOf.get(q)[0]) : Infinity);
+      shown.sort((a, b) => (far(a) === far(b) ? 0 : far(a) - far(b)));
+    }
     for (const q of shown) {
-      const places = questPlaces(q);
+      const places = placesOf.get(q);
       const row = document.createElement("div");
       row.className = "check-row" + (q.done ? " done" : "");
       row.innerHTML = `
         <div class="check-info">
           <div class="check-name">${escapeHtml(q.name)} <span class="badge">${QUEST_KINDS[q.kind]}</span></div>
-          <div class="check-meta">${escapeHtml([q.done ? "Complete" : questWhere(places), q.mod].filter(Boolean).join(" • "))}</div>
+          <div class="check-meta">${escapeHtml([q.done ? "Complete" : questWhere(places, q), q.who, q.mod].filter(Boolean).join(" • "))}</div>
         </div>
       `;
       const info = row.querySelector(".check-info");
@@ -373,7 +386,7 @@
   function refreshOpenQuest() {
     const open = state.selectedNote;
     if (!open?.quest) return;
-    const q = startedQuests().find((x) => x.id === open.quest);
+    const q = questById(open.quest);
     const places = q ? questPlaces(q) : [];
     const next = places.find((p) => p.x === open.x && p.z === open.z) || places[0];
     if (next) openNoteDetail(next);
@@ -430,14 +443,14 @@
   function goalNow(goal) {
     const last = state.goalStop;
     if (goal.type === "quest") {
-      const q = startedQuests().find((x) => x.id === goal.id);
+      const q = questById(goal.id);
       const title = q?.name || goal.name || "Quest";
-      if (!q) return { title, line: state.serverState?.loaded ? "Not started in this save" : "Waiting for a save" };
+      if (!q) return { title, line: state.serverState?.loaded ? "Can't be started yet in this save" : "Waiting for a save" };
       if (q.done) return { title, line: "Quest complete", done: true };
       const places = questPlaces(q);
       const same = (spot) => spot && places.find((p) => p.x === spot.x && p.z === spot.z);
       const stop = same(goal.at) || nearestStop(places, same(last));
-      return stop ? { title, stop } : { title, line: "No fixed place for this step" };
+      return stop ? { title, stop } : { title, line: noPlace(q) };
     }
     const title = "Chests Near Me";
     if (!hasPosition()) return { title, line: "Waiting for Link's position" };
@@ -518,7 +531,7 @@
     const lines = [];
     if (stop) {
       const near = stop.quest ? placeName(stop) : "";
-      lines.push(stop.name && stop.quest ? `Next stop: ${[stop.name, stop.when].filter(Boolean).join(". ")}` : near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
+      lines.push(stop.starts ? `Starts ${near ? `near ${near}` : "here"}${stop.starts.who ? `, with ${stop.starts.who}` : ""}` : stop.name && stop.quest ? `Next stop: ${[stop.name, stop.when].filter(Boolean).join(". ")}` : near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
       lines.push([
         hasPosition() ? `${Math.round(distance2D(state.player, stop))} m ${cardinalDir(bearingDeg(state.player, stop))}` : "",
         { sky: "in the Sky", surface: "on the Surface", depths: "in the Depths" }[stop.layer],
@@ -1275,7 +1288,8 @@
     const q = state.search.trim().toLowerCase();
     // Switched off in the filters, the quest you opened or follow still shows.
     const wanted = (q) => state.showQuests || q.id === state.selectedNote?.quest || q.id === state.goal?.id;
-    const quests = startedQuests().filter(wanted).flatMap(questPlaces);
+    const opened = readyQuests().filter((q) => q.id === state.selectedNote?.quest || q.id === state.goal?.id);
+    const quests = [...startedQuests().filter(wanted), ...opened].flatMap(questPlaces);
     for (const n of [...allNotes(), ...quests]) {
       if (n.layer !== state.layer) continue;
       if (q && !n.title.toLowerCase().includes(q) && !n.body.toLowerCase().includes(q)) continue;

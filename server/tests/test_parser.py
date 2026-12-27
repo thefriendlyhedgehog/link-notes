@@ -239,6 +239,15 @@ def test_quest_log() -> None:
     assert four() == ["Rito Village", "Goron City", "Gerudo Town", "Zora's Domain"]
     assert four(SageOfFire="Complete", SageOfWind="Complete", SageOfZora="GoToBossArea") == ["Gerudo Town", "Zora's Domain"]
 
+    # What can be started, and where; a quest that still waits for something is not named.
+    raw = build_synthetic_save([(by["HotSpringEgg"]["flag"], h("Ready")), (by["GoronPond"]["flag"], h("NotReady"))], [])
+    now = save_parser.parse_save_bytes(raw, items, None, quests)["quests"]
+    assert now["total"] == 2 and now["started"] == [] and [q["id"] for q in now["ready"]] == ["HotSpringEgg"]
+    assert now["ready"][0]["who"] == "Kima" and len(now["ready"][0]["at"]) == 1 and not now["ready"][0]["done"]
+    assert sum(not q["start"]["at"] for q in quests) == 2
+    for t in (t for q in quests for t in q["start"]["at"]):
+        assert abs(t["x"]) <= 6000 and abs(t["z"]) <= 5000 and t["layer"] == save_parser.layer_at(t["y"]), t
+
     # Every such list: its steps exist, each part done takes it off, and with all done the quest's own place is left.
     lists = [q for q in quests if "parts" in q]
     assert len(lists) == 6

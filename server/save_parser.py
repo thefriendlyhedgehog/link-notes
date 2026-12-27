@@ -370,7 +370,7 @@ def later_chests(overlay: dict[str, Any] | None, table: dict[int, int], done: li
     ]
 
 
-QUEST_NOT_STARTED = (mmh3("NotReady"), mmh3("Ready"))
+QUEST_NOT_READY, QUEST_READY = mmh3("NotReady"), mmh3("Ready")
 QUEST_COMPLETE = mmh3("Complete")
 
 
@@ -393,22 +393,27 @@ def _holds(rule: list[Any], table: dict[int, int]) -> bool:
 def quest_log(
     quests: list[dict[str, Any]], table: dict[int, int], mods: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """Quests that were started, with the places their current step leads to, and how many this game has.
+    """Quests that were started, with the places their current step leads to, the ones that can be started,
+    and how many this game has.
 
     A quest that an installed mod renamed has that name here, as in the game."""
     on = [m["id"] for m in mods if m["detected"]]
     flag_of = {q["id"]: q["flag"] for q in quests}
     total = 0
     started: list[dict[str, Any]] = []
+    ready: list[dict[str, Any]] = []
     for q in quests:
         now = table.get(q["flag"])
         if now is None:  # a mod's quest, and this save does not have the mod
             continue
         total += 1
-        if now in QUEST_NOT_STARTED:
+        if now == QUEST_NOT_READY:
             continue
         entry = {k: q[k] for k in ("id", "name", "kind", "mod") if k in q}
         entry["name"] = next((q["names"][m] for m in on if m in q.get("names", {})), q["name"])
+        if now == QUEST_READY:  # everything it waits for has happened: it can be started
+            ready.append({**entry, "done": False, "start": True, "who": q["start"].get("who", ""), "at": q["start"]["at"]})
+            continue
         entry["done"] = now == QUEST_COMPLETE
         entry["of"] = len(q["order"])
         # Which step it is on, from 1; 0 for one this list does not have.
@@ -428,7 +433,7 @@ def quest_log(
             if left:
                 entry["at"] = [{k: p[k] for k in ("x", "y", "z", "layer", "name", "when", "quest") if k in p} for p in left]
         started.append(entry)
-    return {"total": total, "started": started}
+    return {"total": total, "started": started, "ready": ready}
 
 
 def parse_save_bytes(
