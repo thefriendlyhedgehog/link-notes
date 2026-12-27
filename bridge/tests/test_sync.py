@@ -74,10 +74,13 @@ def main() -> None:
         phone = Phone()
         p = subprocess.Popen([tmp / "sync", mount, sd, str(phone.port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
+        flushes: dict[str, int] = {}
+
         def do(cmd: str) -> bool:
             p.stdin.write(cmd + "\n")
             p.stdin.flush()
             out = p.stdout.readline()
+            flushes[cmd] = int(re.search(r"flushes=(\d+)", out)[1])
             assert cmd == "start" or phone.mode == "hold" or out.endswith("open=0\n"), (cmd, out)
             return "waiting=1" in out
 
@@ -89,10 +92,11 @@ def main() -> None:
         name = "live_slot_03_save2_progress.sav"
         write(50, mount / "slot_00")
         first = write(100)
-        assert do("commit") and not do("step 0")
+        assert do("commit") and flushes["commit"] == 1, "the game waits for each of these"
+        assert not do("step 0")
         assert phone.got == [(name, first)]
         assert not do("commit") and not do("step 60") and phone.tries == 1
-        print("ok a finished save is sent once, from the slot in use")
+        print("ok a finished save is sent once, from the slot in use, and stored in one go")
 
         phone.mode = "cut"
         second = write(200)
@@ -138,6 +142,24 @@ def main() -> None:
         (mount / "slot_00" / "progress.sav").write_bytes(save(60))
         assert do("commit") and not do("step 0") and phone.got[-1] == ("live_slot_00_save1_progress.sav", save(60))
         print("ok changing to a playthrough with less playtime is noticed")
+
+        write(800)
+        do("full")
+        assert not do("commit") and not do("step 0") and len(phone.got) == 7
+        do("room")
+        assert do("commit") and not do("step 0") and phone.got[-1] == (name, save(800))
+        print("ok a full SD card spoils nothing, and the save is sent once there is space")
+
+        do("unpair")
+        copies = [f.stat().st_mtime_ns for f in sorted(sd.iterdir())]
+        write(900)
+        assert not do("commit") and flushes["commit"] == 0 and not do("step 0")
+        assert [f.stat().st_mtime_ns for f in sorted(sd.iterdir())] == copies
+        do("pair")
+        do("step 0")
+        last = write(1000)
+        assert do("commit") and not do("step 0") and phone.got[-1] == (name, last)
+        print("ok without a phone nothing is copied; the first save after pairing is sent")
         p.stdin.close()
         assert p.wait(10) == 0
 

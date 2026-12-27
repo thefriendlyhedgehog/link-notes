@@ -7,7 +7,7 @@ On launch, `bridge_init()` locates `main` and `sdk` in memory, reads `SD:/kaihen
 
 - **`nn::account::EnsureNetworkServiceAccountAvailable`** — returns success immediately so TOTK unlocks its in-game **ZELDA NOTES** menu offline without Nintendo Account sign-in.
 - **`nn::fs::MountSaveData`** — captures the `"save"` mount.
-- **`nn::fs::Commit`** — the game has finished writing a save. On that same thread the bridge copies `progress.sav` to the SD card (`/kaihen/config/link-notes-save0.bin` or `save1.bin`); a thread of its own sends the copy and tries again until the phone has confirmed it. It checks Save Slot 1 (mount root) and Save Slot 2 (`01/`) and syncs the file whose playtime changed last.
+- **`nn::fs::Commit`** — the game has finished writing a save. On that same thread the bridge copies `progress.sav` to the SD card (`/kaihen/config/link-notes-save0.bin` or `save1.bin`); a thread of its own sends the copy and tries again until the phone has confirmed it. Without a paired phone nothing is copied. It checks Save Slot 1 (mount root) and Save Slot 2 (`01/`) and syncs the file whose playtime changed last.
 - **`nn::ro::LoadModule`** — intercepts the moment TOTK dynamically loads `libPorterDll` (Nintendo's Zelda Notes NRO module) and installs the `porter::global::*` hooks.
 
 ## 2. Redirecting `libPorterDll` Over LAN

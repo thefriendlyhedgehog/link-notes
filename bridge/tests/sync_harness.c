@@ -3,7 +3,10 @@
  *   commit       the game has finished writing its save
  *   step SECS    SECS later, the sync thread looks for work
  *   start / join the same step in the background, and waiting for it
- *   pair         a phone was paired */
+ *   pair         a phone was paired
+ *   unpair       there is no paired phone
+ *   full / room  the SD card has no space left, or has space again
+ * Each answer also says how often the card had to finish storing data (flushes). */
 #include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -61,7 +64,16 @@ static void svc_close_handle(u32 h) { close_file(h); }
 static Result bridge_sd_open_write_file(const char *name, u32 *h) { *h = (u32)keep(open_in(g_sd, strrchr(name, '/') + 1, "wb+")); return !*h; }
 static Result bridge_sd_open_read_file(const char *name, u32 *h) { *h = (u32)keep(open_in(g_sd, strrchr(name, '/') + 1, "rb")); return !*h; }
 static int bridge_sd_read_file(u32 h, u64 off, void *data, u32 n) { fseek(g_files[h], (long)off, SEEK_SET); return fread(data, 1, n, g_files[h]) == n; }
-static Result kh_sd_write_file(u32 h, u64 off, const void *data, u64 n) { fseek(g_files[h], (long)off, SEEK_SET); return fwrite(data, 1, n, g_files[h]) != n; }
+static int g_full, g_flushes;
+static Result kh_sd_set_size(u32 h, u64 n) { return g_full || ftruncate(fileno(g_files[h]), (off_t)n); }
+static Result kh_sd_flush_file(u32 h) { g_flushes++; return fflush(g_files[h]); }
+static Result kh_sd_write_file(u32 h, u64 off, const void *data, u64 n) { fseek(g_files[h], (long)off, SEEK_SET); return fwrite(data, 1, n, g_files[h]) != n || kh_sd_flush_file(h); }
+static Result kh_sd_write_part(u32 h, u64 off, const void *data, u64 n) {
+    fseek(g_files[h], 0, SEEK_END);
+    if (ftell(g_files[h]) < (long)(off + n)) return 1; /* the size must be set first */
+    fseek(g_files[h], (long)off, SEEK_SET);
+    return fwrite(data, 1, n, g_files[h]) != n;
+}
 
 #include "save_scan.inc"
 #include "spool.inc"
@@ -92,11 +104,17 @@ int main(int argc, char **argv) {
         } else if (!strncmp(line, "join", 4)) {
             pthread_join(t, 0);
         } else if (!strncmp(line, "pair", 4)) {
+            strcpy(g_token, "test");
             g_spool_again = 1;
+        } else if (!strncmp(line, "unpair", 6)) {
+            g_token[0] = 0;
+        } else if (!strncmp(line, "full", 4) || !strncmp(line, "room", 4)) {
+            g_full = line[0] == 'f';
         }
         int open = 0;
         for (int i = 1; i < 64; i++) open += g_files[i] != 0;
-        printf("waiting=%d open=%d\n", g_spool_ready >= 0, open);
+        printf("waiting=%d flushes=%d open=%d\n", g_spool_ready >= 0, g_flushes, open);
+        g_flushes = 0;
         fflush(stdout);
     }
     return 0;
