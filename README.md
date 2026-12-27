@@ -22,7 +22,7 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 
 ---
 
-## Features (v1.3.0)
+## Features (v1.4.0)
 
 - **Zero-Config LAN Pairing:** Tap *Pair Switch 2* in the app and launch TOTK on the same Wi-Fi. The bridge discovers your phone via UDP `:8767`, exchanges a 256-bit token, writes `SD:/kaihen/config/link-notes.ini`, and auto-recovers if your phone's IP changes later.
 - **Live Navigation & Voice GPS:** Real-time Link position (`X, Y, Z`, heading, Sky / Surface / Depths layer) streamed over LAN UDP (`:8766`) onto an interactive map with native Android TTS turn-by-turn guidance (full cardinal directions & elevation).
@@ -64,8 +64,8 @@ Link Notes doesn't set up homebrew for you. You need to do these steps yourself 
 
 *(Prefer a desktop browser instead? See [Building & Running the Local Server](docs/building.md#local-python-server-server).)*
 
-### 3. Nearest Chests Overlay (Optional)
-An on-screen GPS to chests, on the Switch 2 itself. The app works without it.
+### 3. Link Notes Overlay (Optional)
+An on-screen GPS to quests, koroks, Addison's signs and chests, on the Switch 2 itself. The app works without it. Ultrahand lists it as **Link Notes - Ovl**; up to 0.4.7 it was called Nearest Chests.
 
 **You need the Switch 2 version of Ultrahand.** The downloads on Ultrahand's Releases page are for the original Switch and don't work on Switch 2. For now the Switch 2 version is only available as source, so you have to build it yourself:
 
@@ -76,7 +76,7 @@ An on-screen GPS to chests, on the Switch 2 itself. The app works without it.
 
 Both are built with `make ounce` and need [ounce-devkit](https://github.com/ouncebrew/ounce-devkit). Newer versions may work but haven't been tested.
 
-Then copy `nearest-chests.ovl` from the [Releases](https://github.com/thefriendlyhedgehog/link-notes/releases) page to `SD:/switch/.overlays/` and run Ultrahand Reload. More in the [overlay's README](overlay/README.md).
+Then copy `nearest-chests.ovl` from the [Releases](https://github.com/thefriendlyhedgehog/link-notes/releases) page to `SD:/switch/.overlays/` and run Ultrahand Reload. Always update the overlay and the bridge together. More in the [overlay's README](overlay/README.md).
 
 ### 4. Mods (Optional)
 Link Notes works without any mods. If you use one of these, its chests appear on the map by themselves. Get each mod from its own page and follow its instructions:

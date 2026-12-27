@@ -29,13 +29,15 @@ If `link-notes.ini` is missing or the saved companion IP stops responding:
 2. It exchanges or verifies the 256-bit shared token.
 3. It persists `host`, `port`, `http_port`, and `token` directly to `SD:/kaihen/config/link-notes.ini` via Kaihen's SD filesystem service.
 
-## 4. Data for the Nearest Chests Overlay
+## 4. Data for the Overlay
 The bridge also feeds the on-console overlay in [`overlay/`](../overlay/README.md), with or without a paired phone:
 
 - each position update goes to `127.0.0.1:8768` as well (`send_pos_overlay`);
-- after each game save, `write_overlay_state` writes the opened chests and mod flags to `SD:/kaihen/config/link-notes-state.bin`.
+- after each game save, `write_overlay_state` writes the opened chests, quest steps, found koroks and mod flags to `SD:/kaihen/config/link-notes-state.bin`;
+- about once a second it reads the same things from the running game (`live_flags.h`, only on the game build it knows);
+- it passes on what the player follows, switches off or skips between the overlay and the paired phone (`LnChoicePacket`).
 
-The mod flags come from `server/data/mods.json` at build time, so rebuild the bridge when that file's `flags` change.
+The lists of chests, quests and koroks come from `server/data/` at build time. The overlay is built from the same files, so rebuild and replace both when they change.
 
 ## 5. Build Variants
 - **`subsdk2`** (`-DS2_DEBUG_LOG=0`) — silent build for normal play.
