@@ -56,8 +56,8 @@ Result kh_sd_set_size(u32 file, u64 size) {
     return kh_cmif_send(file, 3, &r);
 }
 
-Result kh_sd_write_file(u32 file, u64 offset, const void *data, u64 size) {
-    const struct { u32 option, pad; u64 offset, size; } at = {1, 0, offset, size};
+static Result write_at(u32 file, u64 offset, const void *data, u64 size, u32 option) {
+    const struct { u32 option, pad; u64 offset, size; } at = {option, 0, offset, size};
     /* HipcBufferMode_NonSecure (flags=1) required for IFile::Write. */
     const KhCmifRequest write = {
         .in = &at,
@@ -65,4 +65,17 @@ Result kh_sd_write_file(u32 file, u64 offset, const void *data, u64 size) {
         .buffers = {{data, (u32)size, 1}},
     };
     return kh_cmif_send(file, 1, &write);
+}
+
+Result kh_sd_write_file(u32 file, u64 offset, const void *data, u64 size) {
+    return write_at(file, offset, data, size, 1 /* flush */);
+}
+
+Result kh_sd_write_part(u32 file, u64 offset, const void *data, u64 size) {
+    return write_at(file, offset, data, size, 0);
+}
+
+Result kh_sd_flush_file(u32 file) {
+    const KhCmifRequest r = {0};
+    return kh_cmif_send(file, 2, &r);
 }

@@ -1272,8 +1272,13 @@ static int g_spool_sent = -1;
 static volatile u32 g_spool_lock;
 static u8 g_spool_buf[16384] __attribute__((aligned(16)));
 
-/* Copy the active save to the SD card. Needs g_sync_busy, for g_io_buf. */
+/* Copy the active save to the SD card. Needs g_sync_busy, for g_io_buf. The game waits for this, so
+ * the card is only asked once, at the end, to finish storing everything.
+ * Without a phone there is nobody to copy for: g_sync_pending stays set, and the first save after
+ * pairing is copied. */
 static int spool_store(void) {
+    if (!g_token[0]) return 0;
+    const u64 start = read_cntvct();
     char path[48];
     save_file_path(path, sizeof(path), g_active_root, g_active_file);
     FsFileHandle fh = 0;
@@ -1288,16 +1293,19 @@ static int spool_store(void) {
     s64 size = 0;
     u32 out = 0;
     int ok = g_nn_fs_size(&size, fh) == 0 && size > 0x1000 && size < 16 * 1024 * 1024
-             && !bridge_sd_open_write_file(k_spool_paths[idx], &out);
+             && !bridge_sd_open_write_file(k_spool_paths[idx], &out) && !kh_sd_set_size(out, (u64)size);
     for (s64 off = 0; ok && off < size; off += sizeof(g_io_buf)) {
         const u64 want = (u64)((size - off) < (s64)sizeof(g_io_buf) ? (size - off) : (s64)sizeof(g_io_buf));
         u64 got = 0;
         ok = g_nn_fs_read(&got, fh, off, g_io_buf, want) == 0 && got == want
-             && !kh_sd_write_file(out, (u64)off, g_io_buf, want);
+             && !kh_sd_write_part(out, (u64)off, g_io_buf, want);
     }
+    ok = ok && !kh_sd_flush_file(out);
     if (out) svc_close_handle(out);
     g_nn_fs_close(fh);
     if (!ok) return 0;
+    log_x("porter: save copied ms=", (read_cntvct() - start) * 1000u / (g_tick_freq ? g_tick_freq : 19200000ULL));
+    log_s("\n"); /* written to the card with the next line, about sending it */
 
     g_spool[idx].size = (u32)size;
     g_spool[idx].playtime = g_seen_playtime[g_active_root][g_active_file];
