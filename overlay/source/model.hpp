@@ -20,6 +20,7 @@ public:
     chests::Table table;
     chests::State state;
     std::vector<uint16_t> open;        // unopened chests from installed mods
+    std::vector<uint16_t> openOf[chests::KindCount]; // the same by section; the first has them all
     chests::Vec3 pos, front;
     chests::Guide guide;
     int layer = LnLayer_Surface;
@@ -118,6 +119,7 @@ private:
     void refresh() {
         open = chests::unopened(table, state);
         later = chests::unopened(table, state, true);
+        for (int k = 0; k < chests::KindCount; k++) openOf[k] = chests::ofKind(table, open, k);
         modOn = chests::detectMods(table, state);
     }
 

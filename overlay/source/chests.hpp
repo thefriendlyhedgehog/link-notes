@@ -23,6 +23,7 @@ struct Chest {
     Vec3 door[2];       // its entrances, all 0 = none known
     uint16_t firstBox, boxCount; // the space inside its cave, see Table::boxes
 };
+enum Kind : uint8_t { All, Outfit, Weapon, OldMap, SagesWill, Other, KindCount }; // sections of the list
 struct Mod { uint32_t name; uint16_t firstFlag, flagCount; };
 struct Need { uint32_t flag, values[7]; }; // the quest flag must have one of the values
 struct Box { int16_t from[3], to[3]; }; // in quarter metres
@@ -37,7 +38,7 @@ public:
         FileHeader h;
         if (size < sizeof(h)) return false;
         std::memcpy(&h, data, sizeof(h));
-        const size_t want = sizeof(h) + h.chests * sizeof(Chest) + h.mods * sizeof(Mod) + h.flags * 4u + h.needs * sizeof(Need) + h.boxes * sizeof(Box) + h.strings;
+        const size_t want = sizeof(h) + h.chests * sizeof(Chest) + h.mods * sizeof(Mod) + h.flags * 4u + h.needs * sizeof(Need) + h.boxes * sizeof(Box) + h.chests + h.strings;
         if (std::memcmp(h.magic, "LNCH", 4) || size < want || !h.strings || data[want - 1]) return false;
         const uint8_t *p = data + sizeof(h);
         const auto take = [&p](auto &out, size_t n) {
@@ -50,11 +51,14 @@ public:
         take(flags, h.flags);
         take(needs, h.needs);
         take(boxes, h.boxes);
+        take(kinds, h.chests);
         take(m_text, h.strings);
         if (all.size() > LN_MAX_CHESTS || needs.size() > LN_MAX_NEEDS) return false;
         for (const Chest &c : all)
             if (c.mod >= mods.size() || (c.mod == 0 && c.added >= mods.size()) || c.name >= h.strings || c.note >= h.strings || c.inside >= h.strings || c.need > needs.size() ||
                 c.firstBox + c.boxCount > h.boxes) return false;
+        for (uint8_t k : kinds)
+            if (k == All || k >= KindCount) return false;
         for (const Mod &m : mods)
             if (m.name >= h.strings || m.firstFlag + m.flagCount > h.flags) return false;
         id = LN_FNV_START;
@@ -69,6 +73,7 @@ public:
     std::vector<uint32_t> flags;
     std::vector<Need> needs;
     std::vector<Box> boxes;
+    std::vector<uint8_t> kinds; // Kind of each chest
     uint32_t id = 0; // of this list; the bridge's live reports carry the same
 
 private:
@@ -186,6 +191,14 @@ inline std::vector<uint16_t> unopened(const Table &t, const State &s, bool later
         const Chest &c = t.all[i];
         if (on[c.mod] && !s.isOpen(c.guid) && !refilled(c) && s.isThere(t, c) != later) out.push_back(static_cast<uint16_t>(i));
     }
+    return out;
+}
+
+// The part of `list` that belongs to one section.
+inline std::vector<uint16_t> ofKind(const Table &t, const std::vector<uint16_t> &list, int kind) {
+    std::vector<uint16_t> out;
+    for (uint16_t i : list)
+        if (kind == All || t.kinds[i] == kind) out.push_back(i);
     return out;
 }
 

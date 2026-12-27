@@ -23,6 +23,11 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < on.size(); i++) printf("M\t%s\t%d\n", t.text(t.mods[i].name), int(on[i]));
     for (const auto &h : chests::nearest(t, chests::unopened(t, s), at, 1000, layer)) {
         const auto &c = t.all[h.index];
-        printf("C\t%llu\t%s\t%s\t%d\t%.3f\t%s\n", (unsigned long long)c.guid, t.text(c.name), t.text(t.mods[c.mod].name), c.layer, h.dist, chests::compass(at, c));
+        printf("C\t%llu\t%s\t%s\t%d\t%.3f\t%s\t%d\n", (unsigned long long)c.guid, t.text(c.name), t.text(t.mods[c.mod].name), c.layer, h.dist, chests::compass(at, c), t.kinds[h.index]);
     }
+    // Every chest is in exactly one section.
+    const auto open = chests::unopened(t, s);
+    size_t sum = 0;
+    for (int k = 1; k < chests::KindCount; k++) sum += chests::ofKind(t, open, k).size();
+    if (sum != open.size() || chests::ofKind(t, open, chests::All) != open) return puts("bad sections"), 4;
 }

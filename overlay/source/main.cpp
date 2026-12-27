@@ -16,7 +16,17 @@ void __wrap___gxx_personality_v0() {}
 
 namespace {
 
-constexpr size_t Rows = 15, LaterRows = 4, StartRows = 15;
+constexpr size_t Rows = 15, FirstRows = 5, StartRows = 15;
+// Sections of the chest list, in the order of chests::Kind: title, one of them, several.
+constexpr struct { const char *title, *one, *many; } Sections[] = {
+    {"All Chests", "chest", "chests"},
+    {"Outfits", "outfit", "outfits"},
+    {"Weapons & Shields", "weapon", "weapons"},
+    {"Old Maps", "Old Map", "Old Maps"},
+    {"Sage's Wills", "Sage's Will", "Sage's Wills"},
+    {"Other Chests", "other chest", "other chests"},
+};
+static_assert(std::size(Sections) == chests::KindCount);
 constexpr const char *LayerName[] = {"Surface", "Sky", "Depths"};
 constexpr const char *LayerPhrase[] = {"on the Surface", "in the Sky", "in the Depths"};
 
@@ -39,9 +49,10 @@ std::string questHeight(const quests::Place &p) { return p.y == 0 ? "" : heightT
 
 int followedQuest() { return g_model.questByFlag(g_settings.goal); }
 
-void follow(uint32_t flag) { // 0: chests
-    if (g_settings.goal == flag) return;
+void follow(uint32_t flag, int kind = chests::All) { // flag 0: the closest chest, of one section or any
+    if (g_settings.goal == flag && g_settings.kind == kind) return;
     g_settings.goal = flag;
+    g_settings.kind = kind;
     g_settings.save();
 }
 
@@ -149,7 +160,7 @@ public:
             questStop(now);
             return;
         }
-        m_target = g_model.havePos() ? g_model.guide.pick(g_model.table, g_model.open, g_model.pos, layerFilter()) : -1;
+        m_target = g_model.havePos() ? g_model.guide.pick(g_model.table, g_model.openOf[g_settings.kind], g_model.pos, layerFilter()) : -1;
         m_door = m_target >= 0 ? m_way.step(g_model.table, m_target, g_model.pos) : -1;
     }
 
@@ -251,7 +262,7 @@ private:
             return p;
         }
         if (m_target < 0) {
-            p.name = g_model.haveState && g_model.havePos() ? "No chests left here" : g_model.status();
+            p.name = g_model.haveState && g_model.havePos() ? std::string("No ") + Sections[g_settings.kind].many + " left here" : g_model.status();
             return p;
         }
         const chests::Chest &c = g_model.table.all[m_target];
@@ -365,7 +376,8 @@ private:
 
 class ChestGui : public tsl::Gui {
 public:
-    explicit ChestGui(uint16_t index) : m_index(index) {}
+    // kind: the section it was picked from; the GPS goes on with that one after this chest.
+    ChestGui(uint16_t index, int kind) : m_index(index), m_kind(kind) {}
 
     tsl::elm::Element *createUI() override {
         const chests::Chest &c = g_model.table.all[m_index];
@@ -373,9 +385,9 @@ public:
         auto *list = new tsl::elm::List();
         list->addItem(new tsl::elm::CategoryHeader(g_model.table.text(c.name)));
         auto *go = new tsl::elm::ListItem("Guide me here");
-        go->setClickListener([index = m_index](u64 keys) {
+        go->setClickListener([index = m_index, kind = m_kind](u64 keys) {
             if (!(keys & HidNpadButton_A) || !isThere(index)) return false;
-            follow(0); // one goal, one arrow
+            follow(0, kind); // one goal, one arrow
             g_model.guide.pin(index);
             tsl::changeTo<GpsGui>();
             return true;
@@ -414,6 +426,7 @@ private:
     static bool isThere(uint16_t index) { return g_model.state.isThere(g_model.table, g_model.table.all[index]); }
 
     uint16_t m_index;
+    int m_kind;
     tsl::elm::ListItem *m_dist = nullptr, *m_dir = nullptr, *m_height = nullptr, *m_in = nullptr;
     Every m_every;
 };
@@ -574,63 +587,26 @@ private:
     Every m_every;
 };
 
-class MainGui : public tsl::Gui {
+// Rows with the closest chests of one section, kept up to date.
+class ChestRows {
 public:
-    tsl::elm::Element *createUI() override {
-        auto *frame = new tsl::elm::OverlayFrame("Link Notes", APP_VERSION);
-        auto *list = new tsl::elm::List();
-        list->addItem(m_status = new tsl::elm::CategoryHeader(g_model.status()));
-        list->addItem(m_gps = link<GpsGui>("Start GPS", ""));
-        list->addItem(m_stop = new tsl::elm::ListItem("-"));
-        m_stop->setClickListener([this](u64 keys) {
-            if (!(keys & HidNpadButton_A) || followedQuest() < 0) return false;
-            follow(0);
-            showGoal();
-            return true;
-        });
-        list->addItem(link<QuestsGui>("Quests", ""));
-        list->addItem(link<SettingsGui>("Settings", ""));
-        list->addItem(m_count = new tsl::elm::CategoryHeader("Chests"));
-        list->addItem(paragraph({"Mod, Old Map and Sage's Will chests you", "haven't opened yet, closest first."}), 56);
-        for (size_t i = 0; i < Rows; i++) {
-            auto *row = m_rows[i] = new tsl::elm::ListItem("-");
+    ChestRows(tsl::elm::List *list, int kind, size_t count) : m_kind(kind) {
+        for (size_t i = 0; i < count; i++) {
+            auto *row = m_rows.emplace_back(new tsl::elm::ListItem("-"));
             row->setClickListener([this, i](u64 keys) {
                 if (!(keys & HidNpadButton_A) || i >= m_hits.size()) return false;
-                tsl::changeTo<ChestGui>(m_hits[i].index);
+                tsl::changeTo<ChestGui>(m_hits[i].index, m_kind);
                 return true;
             });
             list->addItem(row);
         }
-        list->addItem(new tsl::elm::CategoryHeader("Not there yet"));
-        list->addItem(paragraph({"These appear later in the story.", "Pick one to see when."}), 56);
-        for (size_t i = 0; i < LaterRows; i++) {
-            auto *row = m_later[i] = new tsl::elm::ListItem("-");
-            row->setClickListener([i](u64 keys) {
-                if (!(keys & HidNpadButton_A) || i >= g_model.later.size()) return false;
-                tsl::changeTo<ChestGui>(g_model.later[i]);
-                return true;
-            });
-            list->addItem(row);
-        }
-        frame->setContent(list);
-        return frame;
     }
 
-    void update() override {
-        g_model.poll();
-        if (!m_every.due()) return;
-        for (size_t i = 0; i < LaterRows; i++)
-            m_later[i]->setText(i < g_model.later.size() ? g_model.table.text(g_model.table.all[g_model.later[i]].name) : "-");
-        m_status->setText(g_model.status());
-        showGoal();
+    void refresh() {
         const int layer = layerFilter();
-        size_t left = 0;
-        for (uint16_t i : g_model.open) left += layer < 0 || g_model.table.all[i].layer == layer;
-        m_count->setText(!g_model.haveState ? std::string("Chests")
-                         : std::to_string(left) + " left " + (layer < 0 ? "on all layers" : LayerPhrase[layer]));
         m_hits.clear();
-        if (g_model.havePos()) m_hits = chests::nearest(g_model.table, g_model.open, g_model.pos, Rows, layer);
-        for (size_t i = 0; i < Rows; i++) {
+        if (g_model.havePos()) m_hits = chests::nearest(g_model.table, g_model.openOf[m_kind], g_model.pos, m_rows.size(), layer);
+        for (size_t i = 0; i < m_rows.size(); i++) {
             if (i >= m_hits.size()) {
                 m_rows[i]->setText("-");
                 m_rows[i]->setValue("");
@@ -645,28 +621,130 @@ public:
     }
 
 private:
-    void showGoal() {
-        const int quest = followedQuest();
-        m_gps->setValue(quest >= 0 ? "to the quest" : "to the closest chest");
-        m_stop->setText(quest >= 0 ? std::string("Stop: ") + g_model.questName(quest) : "No quest followed");
-    }
+    int m_kind;
+    std::vector<tsl::elm::ListItem *> m_rows;
+    std::vector<chests::Hit> m_hits;
+};
 
-    template <typename G>
-    static tsl::elm::ListItem *link(const char *text, const char *value) {
-        auto *item = new tsl::elm::ListItem(text, value);
-        item->setClickListener([](u64 keys) {
+// "12 left on the Surface, 163 in all".
+std::string leftText(int kind) {
+    if (!g_model.haveState) return Sections[kind].title;
+    const auto &open = g_model.openOf[kind];
+    const int layer = layerFilter();
+    const size_t here = std::count_if(open.begin(), open.end(), [&](uint16_t i) { return layer < 0 || g_model.table.all[i].layer == layer; });
+    if (here == open.size()) return std::to_string(here) + " left";
+    return std::to_string(here) + " left " + LayerPhrase[layer] + ", " + std::to_string(open.size()) + " in all";
+}
+
+// One section of the chests: follow the closest, or pick one.
+class SectionGui : public tsl::Gui {
+public:
+    explicit SectionGui(int kind) : m_kind(kind) {}
+
+    tsl::elm::Element *createUI() override {
+        auto *frame = new tsl::elm::OverlayFrame("Link Notes", Sections[m_kind].title);
+        auto *list = new tsl::elm::List();
+        list->addItem(m_count = new tsl::elm::CategoryHeader(leftText(m_kind)));
+        auto *go = new tsl::elm::ListItem(std::string("Follow the closest ") + Sections[m_kind].one);
+        go->setClickListener([kind = m_kind](u64 keys) {
             if (!(keys & HidNpadButton_A)) return false;
             g_model.guide.unpin();
-            tsl::changeTo<G>();
+            follow(0, kind);
+            tsl::changeTo<GpsGui>();
+            return true;
+        });
+        list->addItem(go);
+        m_rows = std::make_unique<ChestRows>(list, m_kind, Rows);
+        const std::vector<uint16_t> later = chests::ofKind(g_model.table, g_model.later, m_kind);
+        if (!later.empty()) {
+            list->addItem(new tsl::elm::CategoryHeader("Not there yet"));
+            list->addItem(paragraph({"These appear later in the story.", "Pick one to see when."}), 56);
+        }
+        for (uint16_t index : later) {
+            auto *row = new tsl::elm::ListItem(g_model.table.text(g_model.table.all[index].name));
+            row->setClickListener([index, kind = m_kind](u64 keys) {
+                if (!(keys & HidNpadButton_A)) return false;
+                tsl::changeTo<ChestGui>(index, kind);
+                return true;
+            });
+            list->addItem(row);
+        }
+        m_rows->refresh();
+        frame->setContent(list);
+        return frame;
+    }
+
+    void update() override {
+        g_model.poll();
+        if (!m_every.due()) return;
+        m_count->setText(leftText(m_kind));
+        m_rows->refresh();
+    }
+
+private:
+    int m_kind;
+    tsl::elm::CategoryHeader *m_count = nullptr;
+    std::unique_ptr<ChestRows> m_rows;
+    Every m_every;
+};
+
+class MainGui : public tsl::Gui {
+public:
+    tsl::elm::Element *createUI() override {
+        auto *frame = new tsl::elm::OverlayFrame("Link Notes", APP_VERSION);
+        auto *list = new tsl::elm::List();
+        list->addItem(m_status = new tsl::elm::CategoryHeader(g_model.status()));
+        list->addItem(m_gps = link("Start GPS", [] { g_model.guide.unpin(); tsl::changeTo<GpsGui>(); }));
+        list->addItem(m_stop = link("-", [this] { follow(0); showGoal(); }));
+        list->addItem(new tsl::elm::CategoryHeader("Find"));
+        list->addItem(m_quests = link("Quests", [] { tsl::changeTo<QuestsGui>(); }));
+        for (int k : {1, 2, 3, 4, 5, 0}) // all chests last
+            list->addItem(m_sections[k] = link(Sections[k].title, [k] { tsl::changeTo<SectionGui>(k); }));
+        list->addItem(new tsl::elm::CategoryHeader("Closest chests"));
+        m_rows = std::make_unique<ChestRows>(list, chests::All, FirstRows);
+        list->addItem(new tsl::elm::CategoryHeader("More"));
+        list->addItem(link("Settings", [] { tsl::changeTo<SettingsGui>(); }));
+        frame->setContent(list);
+        return frame;
+    }
+
+    void update() override {
+        g_model.poll();
+        if (!m_every.due()) return;
+        m_status->setText(g_model.status());
+        showGoal();
+        if (g_model.haveQuests) {
+            const auto &all = g_model.questTable.all;
+            m_quests->setValue(std::to_string(std::count_if(all.begin(), all.end(), [](const quests::Quest &q) {
+                return g_model.questState.status(q) == quests::UnderWay;
+            })) + " under way");
+        }
+        for (int k = 0; g_model.haveState && k < chests::KindCount; k++) m_sections[k]->setValue(std::to_string(g_model.openOf[k].size()) + " left");
+        m_rows->refresh();
+    }
+
+private:
+    void showGoal() {
+        const int quest = followedQuest(), kind = g_settings.kind;
+        m_gps->setValue(quest >= 0 ? "to the quest" : std::string("to the closest ") + Sections[kind].one);
+        m_stop->setText(quest >= 0 ? std::string("Stop: ") + g_model.questName(quest)
+                        : kind != chests::All ? std::string("Stop: only ") + Sections[kind].many : "Nothing special followed");
+    }
+
+    template <typename F>
+    static tsl::elm::ListItem *link(const char *text, F go) {
+        auto *item = new tsl::elm::ListItem(text);
+        item->setClickListener([go](u64 keys) {
+            if (!(keys & HidNpadButton_A)) return false;
+            go();
             return true;
         });
         return item;
     }
 
-    tsl::elm::CategoryHeader *m_status = nullptr, *m_count = nullptr;
-    tsl::elm::ListItem *m_gps = nullptr, *m_stop = nullptr;
-    tsl::elm::ListItem *m_rows[Rows] = {}, *m_later[LaterRows] = {};
-    std::vector<chests::Hit> m_hits;
+    tsl::elm::CategoryHeader *m_status = nullptr;
+    tsl::elm::ListItem *m_gps = nullptr, *m_stop = nullptr, *m_quests = nullptr, *m_sections[chests::KindCount] = {};
+    std::unique_ptr<ChestRows> m_rows;
     Every m_every;
 };
 

@@ -87,7 +87,7 @@ def expected(raw: bytes, mods: list[dict], chests: list[dict], at, layer=None) -
     for c in live:
         d = math.dist(at, (c["x"], c["y"], c["z"]))
         turn = math.degrees(math.atan2(c["x"] - at[0], at[2] - c["z"])) % 360
-        rows.append((c["guid"], c["name"], d, DIRS[round(turn / 45) % 8]))
+        rows.append((c["guid"], c["name"], d, DIRS[round(turn / 45) % 8], build_chests.kind(c)))
     return on, sorted(rows, key=lambda r: r[2])
 
 
@@ -161,7 +161,7 @@ def check(tmp: Path, raw: bytes, where: tuple[int, int], label: str) -> None:
         assert [float(r[4]) for r in got] == sorted(float(r[4]) for r in got), "not nearest first"
         for g in got:
             w = by_id[g[0]]
-            assert g[1] == w[1] and abs(float(g[4]) - w[2]) < 0.05 and g[5] == w[3], (g, w)
+            assert g[1] == w[1] and abs(float(g[4]) - w[2]) < 0.05 and g[5] == w[3] and int(g[6]) == w[4], (g, w)
         if at is pos and layer is None:
             print(f"ok {label}: quests " + ", ".join(f"{n} {k}" for k, n in found.items() if n) + f"; {len(got)} unopened chests; nearest " +
                   "; ".join(f"{g[1]} {float(g[4]):.0f}m {g[5]}" for g in got[:3]))

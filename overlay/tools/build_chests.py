@@ -18,6 +18,7 @@ DATA = Path(__file__).resolve().parents[2] / "server" / "data"
 CAVES = Path(__file__).resolve().parents[1] / "caves.json"  # the space inside caves, in quarter metres
 LAYERS = {"surface": 0, "sky": 1, "depths": 2}
 STOCK_CATS = ("old_map", "sages_will")
+KINDS = ("all", "outfit", "weapon", "old_map", "sages_will", "other")  # sections in the overlay, see chests::Kind
 MAX_FLAGS = 64
 MAX_NEEDS = 8       # LN_MAX_NEEDS
 MAX_CHESTS = 1024   # LN_MAX_CHESTS
@@ -86,6 +87,14 @@ def need_row(c: dict) -> tuple[int, ...] | None:
     return (c["need"]["flag"], *values, *[0] * (NEED_VALUES - len(values)))
 
 
+def kind(c: dict) -> int:
+    if c["cat"] == "outfit_chest":
+        return KINDS.index("outfit")
+    if c["cat"] in STOCK_CATS:
+        return KINDS.index(c["cat"])
+    return KINDS.index("weapon" if c.get("internal", "").startswith("Weapon_") else "other")
+
+
 def entrances(c: dict) -> list[float]:
     doors = [v for door in (c.get("way") or {}).get("in", [])[:2] for v in door]
     return doors + [0.0] * (6 - len(doors))
@@ -129,7 +138,7 @@ def pack(mods: list[dict], chests: list[dict]) -> bytes:
         first += len(m["flags"])
     flags = all_flags(mods)
     head = HEADER.pack(b"LNCH", len(chests), len(mods), len(flags), len(needs), len(strings), len(boxes), 0)
-    return head + chest_rows + mod_rows + struct.pack(f"<{len(flags)}I", *flags) + b"".join(NEED.pack(*n) for n in needs) + b"".join(BOX.pack(*b) for b in boxes) + bytes(strings)
+    return head + chest_rows + mod_rows + struct.pack(f"<{len(flags)}I", *flags) + b"".join(NEED.pack(*n) for n in needs) + b"".join(BOX.pack(*b) for b in boxes) + bytes(map(kind, chests)) + bytes(strings)
 
 
 def flags_header(mods: list[dict], chests: list[dict]) -> str:

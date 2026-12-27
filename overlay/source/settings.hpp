@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include "arrow.hpp"
+#include "chests.hpp"
 
 struct Settings {
     enum Corner { TopRight, BottomRight, TopLeft, BottomLeft, CornerCount };
@@ -24,6 +25,7 @@ struct Settings {
     int style = arrow::Link;
     int color = 0;
     uint32_t goal = 0;      // flag of the quest the GPS follows, 0 = the nearest chest
+    int kind = 0;           // of this section (chests::Kind), 0 = any
 
     tsl::Color arrowColor() const {
         const Color &c = Colors[color ? color : 1 + style]; // gold, green and blue are in the order of the styles
@@ -36,6 +38,7 @@ struct Settings {
         corner = number("corner", CornerCount);
         style = number("arrow_style", arrow::StyleCount);
         color = number("arrow_color", ColorCount);
+        kind = number("chest_kind", chests::KindCount);
         goal = uint32_t(std::strtoul(get("goal").c_str(), nullptr, 10));
     }
     void save() const {
@@ -44,6 +47,7 @@ struct Settings {
         set("corner", std::to_string(corner));
         set("arrow_style", std::to_string(style));
         set("arrow_color", std::to_string(color));
+        set("chest_kind", std::to_string(kind));
         set("goal", std::to_string(goal));
     }
 
