@@ -7,9 +7,13 @@ Link Notes unlocks TOTK's in-game **ZELDA NOTES** menu over your local Wi-Fi wit
 ## Screenshots
 
 ### Phone / Cover Screen
-| Home Launcher | Live Map & GPS | Play Data & Medals | Zero-Config Pairing |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/home.png" alt="Link Notes Home Launcher" width="210" /> | <img src="docs/screenshots/map.png" alt="Live Map and GPS Navigation" width="210" /> | <img src="docs/screenshots/playdata.png" alt="Play Data and Link Notes Medals" width="210" /> | <img src="docs/screenshots/pairing.png" alt="Zero-Config Switch 2 Pairing" width="210" /> |
+| Home & Next Stop | Quests | Quest Page |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/home.png" alt="Home screen with the card of what is being followed" width="210" /> | <img src="docs/screenshots/quests.png" alt="Quests page with What's Closest and its switches" width="210" /> | <img src="docs/screenshots/quest-page.png" alt="A quest with the step it is on and who is left to visit" width="210" /> |
+
+| Live Map & GPS | Play Data & Medals | Zero-Config Pairing |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/map.png" alt="Live Map and GPS Navigation" width="210" /> | <img src="docs/screenshots/playdata.png" alt="Play Data and Link Notes Medals" width="210" /> | <img src="docs/screenshots/pairing.png" alt="Zero-Config Switch 2 Pairing" width="210" /> |
 
 ### Tablet / Unfolded View
 | Live Map & Mod Chests | Filters & Detected Mods |
