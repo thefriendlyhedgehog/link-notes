@@ -10,7 +10,7 @@ include $(TOPDIR)/lib/libultrahand/ultrahand_rules.mk
 
 APP_TITLE   := Link Notes
 APP_AUTHOR  := Link Notes
-APP_VERSION := 0.6.1
+APP_VERSION := 0.6.2
 TARGET      := nearest-chests
 BUILD       := build
 SOURCES     := source

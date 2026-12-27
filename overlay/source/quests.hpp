@@ -222,6 +222,43 @@ private:
     const Place *m_last = nullptr;
 };
 
+// All places the quests under way lead to, with the quest each belongs to. layer < 0 means any layer.
+struct Leads {
+    std::vector<Spot> spots;
+    std::vector<int> quest; // index into Table::all
+
+    void find(const Table &t, const State &s, int layer) {
+        spots.clear();
+        quest.clear();
+        for (size_t i = 0; i < t.all.size(); i++) {
+            if (s.status(t.all[i]) != UnderWay) continue;
+            for (const Spot &p : s.spots(t, t.all[i])) {
+                // A part that is a quest under way is listed as that quest.
+                if (p.own >= 0 || (layer >= 0 && p.at->layer != layer)) continue;
+                spots.push_back(p);
+                quest.push_back(int(i));
+            }
+        }
+    }
+};
+
+// Which kind of thing is closest. Stays with one kind until another is clearly closer.
+class Closest {
+public:
+    static constexpr float Nowhere = 1e9f;
+    // The distance to the nearest thing of each kind, or Nowhere. Returns the kind, or -1 for nothing.
+    template <size_t N>
+    int pick(const float (&dist)[N]) {
+        const int best = int(std::min_element(dist, dist + N) - dist);
+        if (dist[best] >= Nowhere) return m_last = -1;
+        const bool keep = m_last >= 0 && dist[m_last] < Nowhere && dist[best] > 0.85f * dist[m_last];
+        return keep ? m_last : m_last = best;
+    }
+
+private:
+    int m_last = -1;
+};
+
 // Splits a text into lines of at most `width` letters, between words.
 inline std::vector<std::string> wrap(const std::string &text, size_t width) {
     std::vector<std::string> out;

@@ -24,8 +24,11 @@ struct Settings {
     int corner = TopRight;
     int style = arrow::Link;
     int color = 0;
-    uint32_t goal = 0;      // flag of the quest the GPS follows, 0 = the nearest chest
-    int kind = 0;           // of this section (chests::Kind), 0 = any
+    uint32_t goal = 0;      // flag of the quest the GPS follows, 0 = none
+    enum Follow { Anything = 0, AllChests = chests::KindCount, FollowCount }; // in between: one section, see chests::Kind
+    int only = Anything;    // what the GPS leads to when it follows no quest
+
+    int chestKind() const { return only == AllChests ? int(chests::All) : only; }
 
     tsl::Color arrowColor() const {
         const Color &c = Colors[color ? color : 1 + style]; // gold, green and blue are in the order of the styles
@@ -38,7 +41,7 @@ struct Settings {
         corner = number("corner", CornerCount);
         style = number("arrow_style", arrow::StyleCount);
         color = number("arrow_color", ColorCount);
-        kind = number("chest_kind", chests::KindCount);
+        only = number("only", FollowCount);
         goal = uint32_t(std::strtoul(get("goal").c_str(), nullptr, 10));
     }
     void save() const {
@@ -47,7 +50,7 @@ struct Settings {
         set("corner", std::to_string(corner));
         set("arrow_style", std::to_string(style));
         set("arrow_color", std::to_string(color));
-        set("chest_kind", std::to_string(kind));
+        set("only", std::to_string(only));
         set("goal", std::to_string(goal));
     }
 

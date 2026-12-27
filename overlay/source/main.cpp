@@ -16,7 +16,7 @@ void __wrap___gxx_personality_v0() {}
 
 namespace {
 
-constexpr size_t Rows = 15, FirstRows = 5, StartRows = 15;
+constexpr size_t Rows = 15, NearRowCount = 6, StartRows = 15;
 // Sections of the chest list, in the order of chests::Kind: title, one of them, several.
 constexpr struct { const char *title, *one, *many; } Sections[] = {
     {"All Chests", "chest", "chests"},
@@ -49,10 +49,10 @@ std::string questHeight(const quests::Place &p) { return p.y == 0 ? "" : heightT
 
 int followedQuest() { return g_model.questByFlag(g_settings.goal); }
 
-void follow(uint32_t flag, int kind = chests::All) { // flag 0: the closest chest, of one section or any
-    if (g_settings.goal == flag && g_settings.kind == kind) return;
+void follow(uint32_t flag, int only = Settings::Anything) { // flag 0: the closest thing, of one section or any
+    if (g_settings.goal == flag && g_settings.only == only) return;
     g_settings.goal = flag;
-    g_settings.kind = kind;
+    g_settings.only = only;
     g_settings.save();
 }
 
@@ -160,7 +160,9 @@ public:
             questStop(now);
             return;
         }
-        m_target = g_model.havePos() ? g_model.guide.pick(g_model.table, g_model.openOf[g_settings.kind], g_model.pos, layerFilter()) : -1;
+        noteStep(now);
+        m_target = g_model.havePos() ? g_model.guide.pick(g_model.table, g_model.openOf[g_settings.chestKind()], g_model.pos, layerFilter()) : -1;
+        if (g_settings.only == Settings::Anything && g_model.havePos() && !(m_target >= 0 && g_model.guide.pinned())) closest();
         m_door = m_target >= 0 ? m_way.step(g_model.table, m_target, g_model.pos) : -1;
     }
 
@@ -205,17 +207,51 @@ private:
 
     // The place the followed quest leads to.
     void questStop(u64 now) {
-        const quests::Quest &q = g_model.questTable.all[m_quest];
-        const uint32_t step = g_model.questState.now(q);
+        noteStep(now);
         if (m_changes != g_model.questChanges) {
             m_changes = g_model.questChanges;
-            m_spots = g_model.questState.spots(g_model.questTable, q);
-            if (m_step && step != m_step) m_steppedAt = now;
-            m_step = step;
+            m_spots = g_model.questState.spots(g_model.questTable, g_model.questTable.all[m_quest]);
         }
+        watch(m_quest);
         const quests::Spot *s = g_model.havePos() ? m_questGuide.pick(m_spots, g_model.pos) : nullptr;
         m_haveSpot = s != nullptr;
         if (s) m_spot = *s;
+    }
+
+    // Remembers the quest on the panel and its step, to tell when it moves on.
+    void watch(int quest) {
+        m_watched = quest;
+        m_step = g_model.questState.now(g_model.questTable.all[quest]);
+    }
+    void noteStep(u64 now) {
+        if (m_watched < 0) return;
+        const quests::Quest &q = g_model.questTable.all[m_watched];
+        const uint32_t step = g_model.questState.now(q);
+        if (step == m_step) return;
+        m_step = step;
+        m_steppedAt = now;
+        m_stepHint = g_model.questState.status(q) == quests::Done ? std::string("Complete: ") + g_model.questName(m_watched) : "Next step: see Quests for what to do";
+    }
+
+    // With nothing picked: the closest quest step or chest. m_target is the closest chest already.
+    // Another kind of thing to find, such as Koroks, gets its own distance here.
+    void closest() {
+        const int layer = layerFilter();
+        if (m_changes != g_model.questChanges || m_leadsLayer != layer) {
+            m_changes = g_model.questChanges;
+            m_leadsLayer = layer;
+            m_leads.find(g_model.questTable, g_model.questState, layer);
+        }
+        const quests::Spot *s = m_questGuide.pick(m_leads.spots, g_model.pos);
+        const float none = quests::Closest::Nowhere;
+        const float dist[] = {m_target >= 0 ? chests::distance(g_model.pos, g_model.table.all[m_target]) : none,
+                              s ? quests::distance(g_model.pos, *s->at) : none};
+        if (m_closest.pick(dist) != 1) return;
+        m_target = -1;
+        m_quest = m_leads.quest[s - m_leads.spots.data()];
+        m_spot = *s;
+        m_haveSpot = true;
+        watch(m_quest);
     }
 
     // The arrow, distance and height to a place.
@@ -225,11 +261,10 @@ private:
         p.across = acrossText(to);
     }
 
-    void questPanel(Panel &p, u64 now) const {
+    void questPanel(Panel &p) const {
         const quests::Quest &q = g_model.questTable.all[m_quest];
         const quests::Status status = g_model.questState.status(q);
         p.name = g_model.questName(m_quest);
-        if (m_steppedAt && now - m_steppedAt < 6'000'000'000ULL) p.hint = status == quests::Done ? "Quest complete" : "Next step: see Quests for what to do";
         if (!g_model.haveQuests || !g_model.havePos()) {
             p.extra = g_model.haveState && !g_model.haveQuests ? "Save your game once to start" : g_model.status();
         } else if (!m_haveSpot) {
@@ -256,13 +291,14 @@ private:
         p.accent = tsl::gfx::Renderer::a(g_model.live ? g_settings.arrowColor() : tsl::Color(0x9, 0x9, 0x9, 0xF)).rgba;
         const bool opened = g_model.justOpened >= 0 && now / 1000000ULL - g_model.justOpenedAt < 6000;
         if (opened) p.hint = std::string("Opened: ") + g_model.table.text(g_model.table.all[g_model.justOpened].name);
+        else if (m_steppedAt && now - m_steppedAt < 6'000'000'000ULL) p.hint = m_stepHint;
         else if (now - m_start < 8'000'000'000ULL) p.hint = "Ultrahand combo: back to the list";
         if (m_quest >= 0) {
-            questPanel(p, now);
+            questPanel(p);
             return p;
         }
         if (m_target < 0) {
-            p.name = g_model.haveState && g_model.havePos() ? std::string("No ") + Sections[g_settings.kind].many + " left here" : g_model.status();
+            p.name = g_model.haveState && g_model.havePos() ? g_settings.only == Settings::Anything ? std::string("Nothing left to find here") : std::string("No ") + Sections[g_settings.chestKind()].many + " left here" : g_model.status();
             return p;
         }
         const chests::Chest &c = g_model.table.all[m_target];
@@ -315,6 +351,10 @@ private:
     quests::Spot m_spot{};
     bool m_haveSpot = false;
     unsigned m_changes = ~0u;
+    quests::Leads m_leads;
+    quests::Closest m_closest;
+    int m_leadsLayer = -2, m_watched = -1;
+    std::string m_stepHint;
     uint32_t m_step = 0;
     u64 m_steppedAt = 0;
     chests::WayIn m_way;
@@ -376,8 +416,8 @@ private:
 
 class ChestGui : public tsl::Gui {
 public:
-    // kind: the section it was picked from; the GPS goes on with that one after this chest.
-    ChestGui(uint16_t index, int kind) : m_index(index), m_kind(kind) {}
+    // only: what the GPS goes on with after this chest, see Settings::only.
+    ChestGui(uint16_t index, int only) : m_index(index), m_only(only) {}
 
     tsl::elm::Element *createUI() override {
         const chests::Chest &c = g_model.table.all[m_index];
@@ -385,9 +425,9 @@ public:
         auto *list = new tsl::elm::List();
         list->addItem(new tsl::elm::CategoryHeader(g_model.table.text(c.name)));
         auto *go = new tsl::elm::ListItem("Guide me here");
-        go->setClickListener([index = m_index, kind = m_kind](u64 keys) {
+        go->setClickListener([index = m_index, only = m_only](u64 keys) {
             if (!(keys & HidNpadButton_A) || !isThere(index)) return false;
-            follow(0, kind); // one goal, one arrow
+            follow(0, only); // one goal, one arrow
             g_model.guide.pin(index);
             tsl::changeTo<GpsGui>();
             return true;
@@ -426,7 +466,7 @@ private:
     static bool isThere(uint16_t index) { return g_model.state.isThere(g_model.table, g_model.table.all[index]); }
 
     uint16_t m_index;
-    int m_kind;
+    int m_only;
     tsl::elm::ListItem *m_dist = nullptr, *m_dir = nullptr, *m_height = nullptr, *m_in = nullptr;
     Every m_every;
 };
@@ -587,6 +627,62 @@ private:
     Every m_every;
 };
 
+// The setting that leads to one section, or to every chest.
+int onlyKind(int kind) { return kind == chests::All ? int(Settings::AllChests) : kind; }
+
+// Rows with the closest quests and chests together.
+class NearRows {
+public:
+    NearRows(tsl::elm::List *list, size_t count) {
+        for (size_t i = 0; i < count; i++) {
+            auto *row = m_rows.emplace_back(new tsl::elm::ListItem("-"));
+            row->setClickListener([this, i](u64 keys) {
+                if (!(keys & HidNpadButton_A) || i >= m_near.size()) return false;
+                if (m_near[i].quest) tsl::changeTo<QuestGui>(m_near[i].index);
+                else tsl::changeTo<ChestGui>(uint16_t(m_near[i].index), int(Settings::Anything));
+                return true;
+            });
+            list->addItem(row);
+        }
+    }
+
+    void refresh() {
+        const int layer = layerFilter();
+        m_near.clear();
+        if (g_model.havePos()) {
+            for (const chests::Hit &h : chests::nearest(g_model.table, g_model.open, g_model.pos, m_rows.size(), layer)) {
+                const chests::Chest &c = g_model.table.all[h.index];
+                m_near.push_back({false, h.index, h.dist, {c.x, c.y, c.z}, c.layer});
+            }
+            m_leads.find(g_model.questTable, g_model.questState, layer);
+            for (size_t i = 0; i < m_leads.spots.size(); i++) { // each quest once, at its closest place
+                const quests::Place &p = *m_leads.spots[i].at;
+                const Near n{true, m_leads.quest[i], quests::distance(g_model.pos, p), at(p), p.layer};
+                if (m_near.empty() || !m_near.back().quest || m_near.back().index != n.index) m_near.push_back(n);
+                else if (n.dist < m_near.back().dist) m_near.back() = n;
+            }
+            std::stable_sort(m_near.begin(), m_near.end(), [](const Near &a, const Near &b) { return a.dist < b.dist; });
+            if (m_near.size() > m_rows.size()) m_near.resize(m_rows.size());
+        }
+        for (size_t i = 0; i < m_rows.size(); i++) {
+            if (i >= m_near.size()) {
+                m_rows[i]->setText("-");
+                m_rows[i]->setValue("");
+                continue;
+            }
+            const Near &n = m_near[i];
+            m_rows[i]->setText(n.quest ? std::string("Quest: ") + g_model.questName(n.index) : g_model.table.text(g_model.table.all[n.index].name));
+            m_rows[i]->setValue(acrossText(n.at) + (layer < 0 ? std::string(" ") + LayerName[n.layer] : ""));
+        }
+    }
+
+private:
+    struct Near { bool quest; int index; float dist; chests::Vec3 at; int layer; };
+    std::vector<tsl::elm::ListItem *> m_rows;
+    std::vector<Near> m_near;
+    quests::Leads m_leads;
+};
+
 // Rows with the closest chests of one section, kept up to date.
 class ChestRows {
 public:
@@ -595,7 +691,7 @@ public:
             auto *row = m_rows.emplace_back(new tsl::elm::ListItem("-"));
             row->setClickListener([this, i](u64 keys) {
                 if (!(keys & HidNpadButton_A) || i >= m_hits.size()) return false;
-                tsl::changeTo<ChestGui>(m_hits[i].index, m_kind);
+                tsl::changeTo<ChestGui>(m_hits[i].index, onlyKind(m_kind));
                 return true;
             });
             list->addItem(row);
@@ -649,7 +745,7 @@ public:
         go->setClickListener([kind = m_kind](u64 keys) {
             if (!(keys & HidNpadButton_A)) return false;
             g_model.guide.unpin();
-            follow(0, kind);
+            follow(0, onlyKind(kind));
             tsl::changeTo<GpsGui>();
             return true;
         });
@@ -664,7 +760,7 @@ public:
             auto *row = new tsl::elm::ListItem(g_model.table.text(g_model.table.all[index].name));
             row->setClickListener([index, kind = m_kind](u64 keys) {
                 if (!(keys & HidNpadButton_A)) return false;
-                tsl::changeTo<ChestGui>(index, kind);
+                tsl::changeTo<ChestGui>(index, onlyKind(kind));
                 return true;
             });
             list->addItem(row);
@@ -700,8 +796,8 @@ public:
         list->addItem(m_quests = link("Quests", [] { tsl::changeTo<QuestsGui>(); }));
         for (int k : {1, 2, 3, 4, 5, 0}) // all chests last
             list->addItem(m_sections[k] = link(Sections[k].title, [k] { tsl::changeTo<SectionGui>(k); }));
-        list->addItem(new tsl::elm::CategoryHeader("Closest chests"));
-        m_rows = std::make_unique<ChestRows>(list, chests::All, FirstRows);
+        list->addItem(new tsl::elm::CategoryHeader("Closest to you"));
+        m_rows = std::make_unique<NearRows>(list, NearRowCount);
         list->addItem(new tsl::elm::CategoryHeader("More"));
         list->addItem(link("Settings", [] { tsl::changeTo<SettingsGui>(); }));
         frame->setContent(list);
@@ -725,10 +821,12 @@ public:
 
 private:
     void showGoal() {
-        const int quest = followedQuest(), kind = g_settings.kind;
-        m_gps->setValue(quest >= 0 ? "to the quest" : std::string("to the closest ") + Sections[kind].one);
+        const int quest = followedQuest();
+        const bool any = g_settings.only == Settings::Anything;
+        const auto &section = Sections[g_settings.chestKind()];
+        m_gps->setValue(quest >= 0 ? "to the quest" : any ? "to whatever is closest" : std::string("to the closest ") + section.one);
         m_stop->setText(quest >= 0 ? std::string("Stop: ") + g_model.questName(quest)
-                        : kind != chests::All ? std::string("Stop: only ") + Sections[kind].many : "Nothing special followed");
+                        : any ? "Nothing special followed" : std::string("Stop: only ") + section.many);
     }
 
     template <typename F>
@@ -744,7 +842,7 @@ private:
 
     tsl::elm::CategoryHeader *m_status = nullptr;
     tsl::elm::ListItem *m_gps = nullptr, *m_stop = nullptr, *m_quests = nullptr, *m_sections[chests::KindCount] = {};
-    std::unique_ptr<ChestRows> m_rows;
+    std::unique_ptr<NearRows> m_rows;
     Every m_every;
 };
 

@@ -251,6 +251,7 @@ class Guide {
 public:
     void pin(int index) { m_target = index; m_pinned = true; }
     void unpin() { m_target = -1; m_pinned = false; }
+    bool pinned() const { return m_pinned; }
 
     // Index into Table::all, or -1 when nothing is left.
     int pick(const Table &t, const std::vector<uint16_t> &open, const Vec3 &from, int layer) {

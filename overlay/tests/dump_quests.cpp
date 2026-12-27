@@ -24,6 +24,12 @@ static void guide(const quests::Table &t) {
     a.y = 0;
     assert(quests::distance({0, 900, 0}, a) == 100); // height unknown: goes by the map
 
+    quests::Closest c;
+    constexpr float none = quests::Closest::Nowhere;
+    assert(c.pick({none, none}) == -1 && c.pick({100, 90}) == 1);
+    assert(c.pick({80, 90}) == 1 && c.pick({70, 90}) == 0); // barely closer: stay; clearly closer: switch
+    assert(c.pick({none, 500}) == 1 && c.pick({none, none}) == -1 && c.pick({5, none}) == 0);
+
     const auto lines = quests::wrap("one two  three fourfivesix", 7);
     assert((lines == std::vector<std::string>{"one two", "three", "fourfiv", "esix"}) && quests::wrap("", 5).empty());
     for (const quests::Step &s : t.steps)
@@ -52,6 +58,19 @@ int main(int argc, char **argv) {
         p.table_id--;
         assert(s.apply(t, p, size));
     }
+    // Leads: every place of every quest under way, once.
+    quests::Leads leads, layers[3];
+    leads.find(t, s, -1);
+    size_t want = 0, split = 0;
+    for (const quests::Quest &q : t.all)
+        if (s.status(q) == quests::UnderWay)
+            for (const quests::Spot &p : s.spots(t, q)) want += p.own < 0;
+    for (int l = 0; l < 3; l++) {
+        layers[l].find(t, s, l);
+        split += layers[l].spots.size();
+        for (const quests::Spot &p : layers[l].spots) assert(p.at->layer == l);
+    }
+    assert(leads.spots.size() == want && split == want && leads.quest.size() == want);
     const auto on = chests::detectMods(ct, cs);
     static const char *const status[] = {"absent", "waiting", "ready", "started", "done"};
     for (const quests::Quest &q : t.all) {
