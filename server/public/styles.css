@@ -1612,3 +1612,62 @@ html, body {
   font-weight: 700;
   color: var(--gold-bright);
 }
+
+.quest-link {
+  cursor: pointer;
+}
+
+.quest-title {
+  margin-top: 14px;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
+
+.quest-step {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  margin: 10px 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.quest-step.now {
+  border-color: var(--cyan);
+}
+
+.quest-step.past {
+  opacity: 0.6;
+}
+
+.quest-dot {
+  flex: 0 0 24px;
+  height: 24px;
+  line-height: 24px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 50%;
+  background: var(--panel-2);
+  color: var(--gold-bright);
+}
+
+.quest-text {
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.quest-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.quest-part {
+  margin-top: 18px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}

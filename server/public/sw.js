@@ -1,9 +1,10 @@
-const CACHE_NAME = "link-notes-v21";
+const CACHE_NAME = "link-notes-v22";
 const CORE_ASSETS = [
   "/",
   "/index.html",
   "/styles.css",
   "/app.js",
+  "/quest_guide.json",
   "/regions.png",
   "/manifest.json"
 ];

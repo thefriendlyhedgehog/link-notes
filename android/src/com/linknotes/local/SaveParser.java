@@ -366,6 +366,11 @@ public final class SaveParser {
                 at.put(place);
             }
             entry.put("done", done);
+            JSONArray order = q.getJSONArray("order");
+            int step = done ? order.length() : 0; // from 1; 0 for a step this list does not have
+            for (int j = 0; j < order.length() && step == 0; j++) if ((int) order.getLong(j) == now) step = j + 1;
+            entry.put("of", order.length());
+            entry.put("step", step);
             entry.put("at", at);
             started.put(entry);
         }

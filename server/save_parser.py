@@ -409,6 +409,9 @@ def quest_log(
         entry = {k: q[k] for k in ("id", "name", "kind", "mod") if k in q}
         entry["name"] = next((q["names"][m] for m in on if m in q.get("names", {})), q["name"])
         entry["done"] = now == QUEST_COMPLETE
+        entry["of"] = len(q["order"])
+        # Which step it is on, from 1; 0 for one this list does not have.
+        entry["step"] = entry["of"] if entry["done"] else q["order"].index(now) + 1 if now in q["order"] else 0
         entry["at"] = [] if entry["done"] else [
             {k: t[k] for k in ("x", "y", "z", "layer")}
             for t in q["steps"].get(str(now), []) if not ("off" in t and _holds(t["off"], table))

@@ -1,0 +1,146 @@
+{
+"HyruleCastleIncident": [
+  "Drop into the chasm under Hyrule Castle and help the search party look for Zelda.",
+  "Go back to Lookout Landing and tell Purah what you saw.",
+  "Meet Purah at the Skyview Tower in Lookout Landing.",
+  "Hold the Purah Pad to the tower's terminal.",
+  "Step into the tower and let it launch you, so it can scan the map.",
+  "Glide back down and report to Purah in her lab.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "This quest waits here. Work on Regional Phenomena: help the regions Purah marked, in any order.",
+  "Zelda was seen at Hyrule Castle. Go up to the castle and follow her.",
+  "The princess was a fake. Defeat what the impostor sends at you.",
+  "Return to Lookout Landing and tell Purah about the impostor.",
+  "This quest waits here while you look for the fifth sage."
+ ],
+"MainChallenge": [
+  "Follow the yellow point on your map to the Temple of Time on the Great Sky Island.",
+  "Go deeper into the Temple of Time with your new Recall ability.",
+  "Travel back to the area where you woke up and finish the last shrine there.",
+  "Take your four Lights of Blessing to the Goddess Statue in the Temple of Time.",
+  "Open the big door at the back of the temple and go to the last altar.",
+  "This one runs through the whole story. Follow the other main quests to learn where Zelda is.",
+  "Go down into the depths below Hyrule Castle.",
+  "Fight through the Demon King's army.",
+  "Defeat Ganondorf.",
+  "Defeat him again in his stronger form.",
+  "Defeat the Demon Dragon.",
+  "Dive and catch Zelda."
+ ],
+"SurveyOfFourVillages": [
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Look at the places Purah marks on your map.",
+  "Help the four regions with strange events, in any order: Rito Village (northwest), Goron City (northeast), Gerudo Town (southwest) and Zora's Domain (east).",
+  "One region is done. Pick any of the other three.",
+  "Two regions are done. Pick either of the other two.",
+  "Three regions are done. Go and help the last one.",
+  "All four regions are done. Report to Purah at Lookout Landing."
+ ],
+"Hateno_SecretLifeOfSagono": [
+  "Follow Cece when she leaves her house at night. Keep your distance and stay out of sight.",
+  "Tell Sophie what Cece was really doing."
+ ],
+"HatenoPurchasePicture": [
+  "Buy a compendium picture you don't have yet from Robbie at the Hateno lab. Pictures you take yourself are free."
+ ],
+"ZonauReliefSearch": [
+  "Meet Wortsworth in Kakariko Village.",
+  "Photograph the stone tablets on the sky islands and show the pictures to Wortsworth in Kakariko Village. There are 13 in all."
+ ],
+"NewsPaper_Mitsuba": [
+  "Visit the stables and talk to Penn there. Each one has a rumour about Zelda to look into.",
+  "All rumours are solved. Go back to Traysi at the Lucky Clover Gazette."
+ ],
+"Hateno_VillageMayorElection": [
+  "Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "1 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "2 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "3 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "4 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "5 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "6 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "7 of 8 given. Give a Hylian shroom to each villager who backs Reede. They dress plainly; Cece's supporters wear her colourful fashion. Travellers, children, the candidates' families and the researchers don't count.",
+  "All 8 are given. Tell Cece."
+ ],
+"Tribune07": [
+  "A blond man lost track of a woman asking for help near Outskirt Stable. Look for her by the three-way crossing.",
+  "Follow the woman along the road to the east.",
+  "Meet her on top of the cliff with the fallen ruins.",
+  "Meet her by the ruins on the far side of the canyon.",
+  "It's a Yiga trap. Defeat them, then talk to Penn."
+ ],
+"Rito_ShadowCave": [
+  "Talk to Laissa in Rito Village again for a better hint.",
+  "Early in the morning, go to the tip of the shadow cast by Vah Medoh's perch. The bird-shaped patch of snow there marks the cave."
+ ],
+"CreateArmor": [
+  "Search the Ancient Zora Waterworks for the Zora Greaves. The way in is from the reservoir east of Zora's Domain; once the water is drained, look for a hole at the bottom."
+ ],
+"HuntSalmon": [
+  "Look for Mei on the sky islands above Zora's Domain. She was last seen crossing the east bridge.",
+  "You found Mei. Go back to Fronk in Zora's Domain.",
+  "Make room in your bag, then talk to them again for your reward."
+ ],
+"KokkoGuidePost": [
+  "Bring Trissa 10 bird eggs. Watch where the Cuccos go in the morning: that's where they nest now."
+ ],
+"GeniusWeapon_Zora": [
+  "Bring Dento a Zora spear (a decayed one is fine), 3 diamonds and 5 pieces of flint."
+ ],
+"Rito_RevaliWeapon": [
+  "Bring Teba a swallow bow, 5 bundles of wood and 3 diamonds."
+ ],
+"Hateno_CoolGuy": [
+  "Ask Ivee, at the general store in Hateno Village, what she likes most.",
+  "Tell Manny what Ivee wants.",
+  "Bring Manny 10 hot-footed frogs. They live in wells and caves; one of the village's wells is full of them."
+ ],
+"HotSpringEgg": [
+  "Look for Kima at the Goron Hot Springs. The secret spring is in a cave with a blocked entrance, so bring something that breaks rock."
+ ],
+"Hateno_TellMeTeacher01": [
+  "Photograph the screen about the Calamity in Paya's hall in Kakariko Village, then show it to Symin at the Hateno school."
+ ],
+"CarryGoronKid1": [
+  "Get Dugby's mine cart moving and bring him safely to the end of the track.",
+  "Make room in your bag, then talk to Dugby for your reward."
+ ],
+"Tribune01": [
+  "Defeat every monster at North Akkala Beach.",
+  "Tell Aya at East Akkala Stable that the monsters are gone."
+ ],
+"TakeAnimals": [
+  "Find a skeletal horse at night at the Sanidin Park Ruins, north of Outskirt Stable. Ride it to Toffa.",
+  "Tame an animal that isn't a horse, such as a deer or a bear, and ride it to Toffa."
+ ],
+"ZoraStatue_Picture": [
+  "Take a picture of Mipha's statue while the moon shines on it, then show it to Seggin.",
+  "Make room in your bag, then talk to Seggin for your reward."
+ ],
+"Rito_MedoArmor": [
+  "Lead the water of the three secret hot springs, Sturnida, Goflam's and Sherfin's, into the cave between them. The treasure appears when it is full."
+ ],
+"Zora_MessageBottle": [
+  "Go to the cave at Tarm Point and look for Finley and Sasan.",
+  "Get Sasan onto the raft and bring him deeper into the cave to Finley. Watch the water go up and down.",
+  "Bring the raft with Sasan further in, to Finley.",
+  "Make room in your bag, then talk to them for your reward."
+ ],
+"WellCollection": [
+  "Tell Fera which wells you have found; she started at the Lookout Landing well. The app's checklist shows the wells you still miss."
+ ],
+"DotKDL": [
+  "Look for the pieces of the old tale. They are spread all over the Depths.",
+  "Find the last piece of the tale."
+ ],
+"Dungeon_Items": [
+  "Collect the hidden treasure in each temple, then visit the triforce effigy to restore them whenever they break."
+ ]
+}

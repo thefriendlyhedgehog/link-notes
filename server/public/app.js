@@ -113,6 +113,9 @@
     testGps: false,
     activeTab: "home",
     tabHistory: ["home"],
+    questGuide: {}, // what to do in each step, by quest id
+    openQuest: null, // the quest whose page is open
+    questAhead: false, // its later steps are shown
     activePhoto: null,
     cheaterMode: localStorage.getItem("zeldaNotesCheater") === "1",
     actorNameToId: new Map(),
@@ -211,7 +214,75 @@
     ].filter(Boolean).join(" • ");
   }
 
+  function openQuestPage(id) {
+    if (state.openQuest !== id) state.questAhead = false;
+    state.openQuest = id;
+    renderQuests();
+    if (id) $("quest-page").scrollIntoView({ block: "nearest" });
+  }
+
+  // One quest: the step it is on, the ones before it, and the later ones when asked for.
+  function renderQuestPage() {
+    const page = $("quest-page");
+    const q = startedQuests().find((x) => x.id === state.openQuest);
+    page.classList.toggle("hidden", !q);
+    $("quest-overview").classList.toggle("hidden", Boolean(q));
+    page.replaceChildren();
+    if (!q) return;
+    const places = questPlaces(q);
+    const guide = state.questGuide[q.id] || [];
+    const add = (cls, text, parent = page) => {
+      const el = document.createElement("div");
+      el.className = cls;
+      el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    };
+    // The game counts some steps more than once ("3 of 8 given"): those are one step here.
+    const same = (line) => line.replace(/^\d+ of \d+ given\. /, "");
+    const steps = []; // { from, to, text }, numbered as the game counts
+    for (let n = 1; n <= q.of; n++) {
+      const text = guide[n - 1] || "", last = steps[steps.length - 1];
+      if (text && last && same(last.text) === same(text)) last.to = n;
+      else steps.push({ from: n, to: n, text });
+    }
+    const at = q.done ? steps.length : steps.findIndex((x) => q.step >= x.from && q.step <= x.to);
+
+    page.appendChild(smallButton("‹ All Quests", () => openQuestPage(null)));
+    add("quest-title", q.name);
+    add("check-meta", [QUEST_KINDS[q.kind], q.mod, q.done ? "Complete" : at >= 0 ? `Step ${at + 1} of ${steps.length}` : "Under way"].filter(Boolean).join(" • "));
+
+    const row = (label, text, kind) => {
+      const el = add(`quest-step ${kind}`, "");
+      add("quest-dot", label, el);
+      const info = add("check-info", "", el);
+      if (kind === "now") add("goal-label", "NOW", info);
+      add("quest-text", text, info);
+      return info;
+    };
+    if (!q.done) {
+      const now = row(at >= 0 ? String(at + 1) : "•", guide[q.step - 1] || "No written help for this step yet. Your adventure log in the game says what to do.", "now");
+      add("check-meta", places.length ? questWhere(places) : "No fixed place for this step", now);
+      const buttons = add("quest-buttons", "", now);
+      if (places.length) buttons.appendChild(smallButton("Map", () => showSpot(questPlaces(q)[0])));
+      buttons.appendChild(followButton({ type: "quest", id: q.id }));
+      const later = at < 0 ? [] : steps.slice(at + 1);
+      if (later.length && !state.questAhead) {
+        page.appendChild(smallButton(`Show ${later.length} later step${later.length > 1 ? "s" : ""} (spoilers)`, () => {
+          state.questAhead = true;
+          renderQuests();
+        }));
+      } else {
+        later.forEach((x, i) => row(String(at + 2 + i), same(x.text) || "No written help for this step yet.", "later"));
+      }
+    }
+    const past = steps.slice(0, Math.max(at, 0)).filter((x) => x.text);
+    if (past.length) add("quest-part", "Done so far");
+    past.forEach((x) => row("✓", same(x.text), "past"));
+  }
+
   function renderQuests() {
+    renderQuestPage();
     const list = $("quest-list");
     list.innerHTML = "";
     const all = startedQuests();
@@ -248,6 +319,14 @@
           <div class="check-meta">${escapeHtml([q.done ? "Complete" : questWhere(places), q.mod].filter(Boolean).join(" • "))}</div>
         </div>
       `;
+      const info = row.querySelector(".check-info");
+      info.classList.add("quest-link");
+      info.setAttribute("role", "button");
+      info.tabIndex = 0;
+      info.addEventListener("click", () => openQuestPage(q.id));
+      info.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") openQuestPage(q.id);
+      });
       if (places.length) row.appendChild(smallButton("Map", () => showSpot(questPlaces(q)[0]))); // Link may have moved since
       if (!q.done) row.appendChild(followButton({ type: "quest", id: q.id }));
       list.appendChild(row);
@@ -2249,6 +2328,10 @@
       closeDetail();
       return true;
     }
+    if (state.activeTab === "notes" && state.openQuest && !$("subtab-quests").classList.contains("hidden")) {
+      openQuestPage(null);
+      return true;
+    }
     if (state.tabHistory.length > 1) {
       state.tabHistory.pop();
       const prev = state.tabHistory[state.tabHistory.length - 1] || "home";
@@ -2749,6 +2832,7 @@
     }
     state.stockItems = await itemsResp.json();
     const overlay = await fetch("/api/mods").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    state.questGuide = await fetch("/quest_guide.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
     state.mods = overlay?.mods || [];
     state.moved = overlay?.moved || [];
     const modById = new Map(state.mods.map((m) => [m.id, m]));

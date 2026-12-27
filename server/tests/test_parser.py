@@ -1,6 +1,7 @@
 """Unit tests for save_parser.py using synthetic progress.sav and JKSV .zip buffers."""
 from __future__ import annotations
 
+import json
 import io
 import struct
 import sys
@@ -214,6 +215,13 @@ def test_quest_log() -> None:
     assert egg["name"] == "Simmerstone Springs" and egg["kind"] == "side" and not egg["done"] and "mod" not in egg
     assert egg["at"] == by["HotSpringEgg"]["steps"][str(h("FindHotSpring"))] and len(egg["at"]) == 1
     assert got["BuildHouse"]["done"] and got["BuildHouse"]["at"] == []
+
+    # Which step it is on, and the written help has a line for every step.
+    assert (egg["step"], egg["of"]) == (1, 1) and got["BuildHouse"]["step"] == got["BuildHouse"]["of"] > 1
+    assert log(HuntSalmon="Report")[1]["HuntSalmon"]["step"] == 2 and log(HuntSalmon="Nowhere")[1]["HuntSalmon"]["step"] == 0
+    guide = json.loads((ROOT / "public" / "quest_guide.json").read_text(encoding="utf-8"))
+    for q, lines in guide.items():
+        assert len(lines) == len(by[q]["order"]) and all(x.strip() for x in lines), q
 
     # The regional quest leads to the regions that are not done yet.
     four = lambda **more: [t["x"] for t in log(SurveyOfFourVillages="2ndSageClear", **more)[1]["SurveyOfFourVillages"]["at"]]
