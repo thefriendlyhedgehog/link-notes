@@ -236,7 +236,7 @@
     if (state.openQuest !== id) state.questAhead = false;
     state.openQuest = id;
     renderQuests();
-    if (id) $("quest-page").scrollIntoView({ block: "nearest" });
+    if (id) $("quest-page").scrollIntoView({ block: "start" }); // "nearest" can stop at the end of a long page
   }
 
   // One quest: the step it is on, the ones before it, and the later ones when asked for.
