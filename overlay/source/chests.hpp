@@ -201,6 +201,14 @@ inline std::vector<uint16_t> unopened(const Table &t, const State &s, bool later
     return out;
 }
 
+// The part of `list` in the sections that are on (indexed by Kind; the first is not used).
+inline std::vector<uint16_t> ofKinds(const Table &t, const std::vector<uint16_t> &list, const bool (&on)[KindCount]) {
+    std::vector<uint16_t> out;
+    for (uint16_t i : list)
+        if (on[t.kinds[i]]) out.push_back(i);
+    return out;
+}
+
 // The part of `list` that belongs to one section.
 inline std::vector<uint16_t> ofKind(const Table &t, const std::vector<uint16_t> &list, int kind) {
     std::vector<uint16_t> out;

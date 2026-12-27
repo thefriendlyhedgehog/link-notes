@@ -29,5 +29,9 @@ int main(int argc, char **argv) {
     const auto open = chests::unopened(t, s);
     size_t sum = 0;
     for (int k = 1; k < chests::KindCount; k++) sum += chests::ofKind(t, open, k).size();
+    bool kinds[chests::KindCount] = {true, true, true, true, true, true};
+    if (chests::ofKinds(t, open, kinds) != open) return puts("bad choice"), 5;
+    kinds[chests::OldMap] = false;
+    if (chests::ofKinds(t, open, kinds).size() + chests::ofKind(t, open, chests::OldMap).size() != open.size()) return puts("bad choice"), 5;
     if (sum != open.size() || chests::ofKind(t, open, chests::All) != open) return puts("bad sections"), 4;
 }

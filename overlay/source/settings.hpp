@@ -21,7 +21,11 @@ struct Settings {
     static constexpr int ColorCount = sizeof(Colors) / sizeof(Colors[0]);
 
     bool onlyLayer = true;  // leave out chests on other layers
-    bool koroks = true;     // koroks count for "closest" too, not only in their own section
+    // What counts when the GPS leads to whatever is closest.
+    bool nearQuests = true, nearKoroks = true;
+    bool nearChests[chests::KindCount] = {true, true, true, true, true, true}; // by chests::Kind, the first is not used
+    static constexpr int NearCount = chests::KindCount + 1;
+    int nearOn() const { return nearQuests + nearKoroks + int(std::count(nearChests + 1, nearChests + chests::KindCount, true)); }
     bool turnArrow = true;  // arrow is relative to where Link looks, else north is up
     int corner = TopRight;
     int style = arrow::Link;
@@ -39,7 +43,9 @@ struct Settings {
 
     void load() {
         onlyLayer = get("only_layer") != "0";
-        koroks = get("koroks") != "0";
+        nearKoroks = get("koroks") != "0";
+        nearQuests = get("near_quests") != "0";
+        for (int k = 1; k < chests::KindCount; k++) nearChests[k] = get(NearKey[k]) != "0";
         turnArrow = get("turn_arrow") != "0";
         corner = number("corner", CornerCount);
         style = number("arrow_style", arrow::StyleCount);
@@ -49,7 +55,9 @@ struct Settings {
     }
     void save() const {
         set("only_layer", onlyLayer ? "1" : "0");
-        set("koroks", koroks ? "1" : "0");
+        set("koroks", nearKoroks ? "1" : "0");
+        set("near_quests", nearQuests ? "1" : "0");
+        for (int k = 1; k < chests::KindCount; k++) set(NearKey[k], nearChests[k] ? "1" : "0");
         set("turn_arrow", turnArrow ? "1" : "0");
         set("corner", std::to_string(corner));
         set("arrow_style", std::to_string(style));
@@ -77,6 +85,7 @@ struct Settings {
     }
 
 private:
+    static constexpr const char *NearKey[chests::KindCount] = {"", "near_outfits", "near_weapons", "near_old_maps", "near_wills", "near_other"};
     static constexpr const char *SkipFile = "sdmc:/config/nearest-chests/skipped.bin";
     static constexpr const char *File = "sdmc:/config/nearest-chests/config.ini";
     static constexpr const char *Section = "nearest-chests";
