@@ -3,6 +3,7 @@
 #include <tesla.hpp>
 
 #include "model.hpp"
+#include "repaint.hpp"
 #include "settings.hpp"
 
 // Exceptions are off; drop the unwinder to save space (as Ultrahand and sys-clk do).
@@ -92,8 +93,8 @@ public:
     }
 
     void update() override {
-        // About 30 frames a second while Link moves or turns, and far fewer while he stands still,
-        // to leave the CPU to the game.
+        // About 30 looks a second while Link moves or turns, and far fewer while he stands still,
+        // to leave the CPU to the game. The panel is only drawn when it changes (see Repaint).
         svcSleepThread(armTicksToNs(armGetSystemTick()) - m_lastMove < 1'000'000'000ULL ? 12'000'000LL : 60'000'000LL);
         const chests::Vec3 pos = g_model.pos, front = g_model.front;
         g_model.poll();
@@ -148,44 +149,61 @@ private:
     static bool right() { return g_settings.corner == Settings::TopRight || g_settings.corner == Settings::BottomRight; }
     static bool top() { return g_settings.corner == Settings::TopRight || g_settings.corner == Settings::TopLeft; }
 
+    // What the panel shows right now.
+    Panel panel(u64 now) const {
+        Panel p;
+        p.back = tsl::gfx::Renderer::a(tsl::Color(0x0, 0x0, 0x0, 0xB)).rgba;
+        p.text = tsl::gfx::Renderer::a(tsl::Color(0xF, 0xF, 0xF, 0xF)).rgba;
+        p.small = tsl::gfx::Renderer::a(tsl::Color(0xB, 0xB, 0xB, 0xF)).rgba;
+        p.accent = tsl::gfx::Renderer::a(g_model.live ? g_settings.arrowColor() : tsl::Color(0x9, 0x9, 0x9, 0xF)).rgba;
+        const bool opened = g_model.justOpened >= 0 && now / 1000000ULL - g_model.justOpenedAt < 6000;
+        if (opened) p.hint = std::string("Opened: ") + g_model.table.text(g_model.table.all[g_model.justOpened].name);
+        else if (now - m_start < 8'000'000'000ULL) p.hint = "Ultrahand combo: back to the list";
+        if (m_target < 0) {
+            p.name = g_model.haveState && g_model.havePos() ? "No chests left here" : g_model.status();
+            return p;
+        }
+        const chests::Chest &c = g_model.table.all[m_target];
+        const chests::Vec3 to = m_door >= 0 ? c.door[m_door] : chests::Vec3{c.x, c.y, c.z};
+        const float dist = chests::distance(g_model.pos, to);
+        p.arrow = true;
+        p.turn = chests::bearing(m_glide.pos(), to) - (g_settings.turnArrow ? m_glide.way() : 0.f);
+        p.name = g_model.table.text(c.name);
+        p.across = acrossText(to);
+        p.height = heightText(to);
+        p.extra = std::string("From ") + g_model.table.text(g_model.table.mods[c.mod].name);
+        if (m_door >= 0) p.extra = std::string("Way in: ") + g_model.table.text(c.inside);
+        else if (dist < 10.f) p.extra = "You're here, look around";
+        else if (c.layer != g_model.layer) p.extra = std::string("It's ") + LayerPhrase[c.layer];
+        else if (chests::across(g_model.pos, to) < 10.f) p.extra = to.y > g_model.pos.y ? "Right above you" : "Right below you";
+        else if (c.inside) p.extra = std::string("Inside: ") + g_model.table.text(c.inside);
+        if (!g_model.live) p.extra = "Position not live";
+        return p;
+    }
+
     void drawPanel(tsl::gfx::Renderer *r) {
+        const u64 now = armTicksToNs(armGetSystemTick());
+        const Panel p = panel(now);
+        if (!m_repaint.due(p, now, tsl::notification && tsl::notification->isActive())) return;
         r->clearScreen();
         const s32 x = right() ? tsl::cfg::FramebufferWidth - W - Margin : Margin;
         const s32 y = top() ? Margin : tsl::cfg::FramebufferHeight - H - Margin;
-        const auto white = r->a(tsl::Color(0xF, 0xF, 0xF, 0xF));
-        const auto grey = r->a(tsl::Color(0xB, 0xB, 0xB, 0xF));
-        const auto gold = r->a(g_model.live ? g_settings.arrowColor() : tsl::Color(0x9, 0x9, 0x9, 0xF));
-        r->drawRoundedRect(x, y, W, H, 12, r->a(tsl::Color(0x0, 0x0, 0x0, 0xB)));
-
-        if (m_target < 0) {
-            r->drawString(g_model.haveState && g_model.havePos() ? "No chests left here" : g_model.status(), false, x + 16, y + 50, 17, white);
+        const tsl::Color back(p.back), text(p.text), small(p.small), accent(p.accent);
+        r->drawRoundedRect(x, y, W, H, 12, back);
+        if (!p.arrow) {
+            r->drawString(p.name, false, x + 16, y + 50, 17, text);
         } else {
-            const chests::Chest &c = g_model.table.all[m_target];
-            const chests::Vec3 to = m_door >= 0 ? c.door[m_door] : chests::Vec3{c.x, c.y, c.z};
-            const float dist = chests::distance(g_model.pos, to);
-            const float turn = chests::bearing(m_glide.pos(), to) - (g_settings.turnArrow ? m_glide.way() : 0.f);
-            drawArrow(r, x + 42.f, y + H / 2.f, g_settings.style == arrow::Link ? 30.f : 32.f, turn, gold);
+            drawArrow(r, x + 42.f, y + H / 2.f, g_settings.style == arrow::Link ? 30.f : 32.f, p.turn, accent);
             const s32 tx = x + 84, room = W - 84 - 12;
-            r->drawString(r->limitStringLength(g_model.table.text(c.name), false, 17, room), false, tx, y + 25, 17, white);
-            const s32 used = r->drawString(acrossText(to), false, tx, y + 53, 24, gold).first;
-            r->drawString(heightText(to), false, tx + used + 18, y + 53, 24, white);
-            std::string extra = std::string("From ") + g_model.table.text(g_model.table.mods[c.mod].name);
-            if (m_door >= 0) extra = std::string("Way in: ") + g_model.table.text(c.inside);
-            else if (dist < 10.f) extra = "You're here, look around";
-            else if (c.layer != g_model.layer) extra = std::string("It's ") + LayerPhrase[c.layer];
-            else if (chests::across(g_model.pos, to) < 10.f) extra = to.y > g_model.pos.y ? "Right above you" : "Right below you";
-            else if (c.inside) extra = std::string("Inside: ") + g_model.table.text(c.inside);
-            if (!g_model.live) extra = "Position not live";
-            r->drawString(r->limitStringLength(extra, false, 15, room), false, tx, y + 76, 15, grey);
+            r->drawString(r->limitStringLength(p.name, false, 17, room), false, tx, y + 25, 17, text);
+            const s32 used = r->drawString(p.across, false, tx, y + 53, 24, accent).first;
+            r->drawString(p.height, false, tx + used + 18, y + 53, 24, text);
+            r->drawString(r->limitStringLength(p.extra, false, 15, room), false, tx, y + 76, 15, small);
         }
-        const u64 now = armTicksToNs(armGetSystemTick());
-        const bool opened = g_model.justOpened >= 0 && now / 1000000ULL - g_model.justOpenedAt < 6000;
-        if (opened || now - m_start < 8'000'000'000ULL) {
+        if (!p.hint.empty()) {
             const s32 hy = top() ? y + H + 8 : y - 38;
-            r->drawRoundedRect(x, hy, W, 30, 8, r->a(tsl::Color(0x0, 0x0, 0x0, 0xB)));
-            const std::string hint = opened ? std::string("Opened: ") + g_model.table.text(g_model.table.all[g_model.justOpened].name)
-                                            : "Ultrahand combo: back to the list";
-            r->drawString(r->limitStringLength(hint, false, 15, W - 28), false, x + 14, hy + 21, 15, white);
+            r->drawRoundedRect(x, hy, W, 30, 8, back);
+            r->drawString(r->limitStringLength(p.hint, false, 15, W - 28), false, x + 14, hy + 21, 15, text);
         }
     }
 
@@ -196,6 +214,7 @@ private:
     u64 m_start = 0, m_frame = 0, m_game = 0, m_lastLook = 0, m_lastMove = 0;
     int m_gone = 0;
     chests::Glide m_glide;
+    Repaint m_repaint;
 };
 
 class SettingsGui : public tsl::Gui {

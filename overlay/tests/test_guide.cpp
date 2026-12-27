@@ -4,6 +4,7 @@
 #include <cstdio>
 #include "arrow.hpp"
 #include "chests.hpp"
+#include "repaint.hpp"
 using namespace chests;
 
 static Chest at(uint64_t id, float x, float z, uint8_t layer = LnLayer_Surface) { return {id, x, 0, z, 0, 0, 0, layer, 0, 0, 0, {}, 0, 0}; }
@@ -106,4 +107,37 @@ int main() {
     fast.to({500, 0, 0}, nnw, 0.01f);
     assert(fast.pos().x == 500 && near(fast.way(), heading(nnw)));
     puts("ok smooth arrow");
+
+    // The panel is drawn again only when it would look different.
+    constexpr uint64_t ms = 1'000'000;
+    Panel p;
+    p.arrow = true, p.name = "Zonaite Bow", p.across = "110m SW", p.turn = 1;
+    Repaint paint;
+    uint64_t now = 5000 * ms;
+    int drawn = 0;
+    const auto frames = [&](int n, float turnBy = 0) {
+        drawn = 0;
+        for (int i = 0; i < n; i++) p.turn += turnBy, drawn += paint.due(p, now += 75 * ms, false);
+        return drawn;
+    };
+    assert(frames(1) == 1);                             // the first frame always
+    assert(frames(134) == 9);                           // 10 s standing still: once a second, to be safe
+    const auto again = [&] { const bool first = frames(1) == 1; return first && frames(1) == 0; };
+    p.across = "109m SW"; assert(again());
+    p.height = "level"; assert(again());
+    p.extra = "Right below you"; assert(again());
+    p.hint = "Opened: Zonaite Bow"; assert(again());
+    p.hint.clear(); assert(again());                    // the hint goes away
+    p.accent = 0xF999; assert(again());                 // position no longer live
+    p.back = 0x7000; assert(again());                   // fading
+    p.turn += 2.f * 3.14159265f; assert(frames(1) == 0); // a full circle looks the same
+    p.turn += 0.01f; assert(again());
+    p.arrow = false; assert(again());
+    p.arrow = true; assert(again());
+    assert(frames(8, 0.001f) >= 2);                     // a slow turn adds up
+    assert(frames(1, 0.01f) == 1 && frames(1) == 0);
+    assert(paint.due(p, now += 75 * ms, true) && paint.due(p, now += 75 * ms, true)); // under a notification
+    assert(frames(1) == 1 && frames(1) == 0);           // once more after it
+    now += 300 * ms; assert(frames(1) == 1);            // was not on screen
+    puts("ok panel only drawn on changes");
 }
