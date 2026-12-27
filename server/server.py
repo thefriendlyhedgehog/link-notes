@@ -32,6 +32,7 @@ DATA_DIR = ROOT / "data"
 DATA_PATH = DATA_DIR / "items.json"
 ACTOR_NAMES_PATH = DATA_DIR / "actor_names.json"
 MODS_PATH = DATA_DIR / "mods.json"
+QUESTS_PATH = DATA_DIR / "quests.json"
 NOTES_PATH = DATA_DIR / "notes.json"
 NOTES_AUDIO_DIR = DATA_DIR / "notes_audio"
 NOTE_AUDIO_TYPES = ("audio/webm", "audio/ogg", "audio/mp4")
@@ -213,6 +214,7 @@ class AppState:
         self.items: list[dict[str, Any]] = save_parser.load_items(DATA_PATH)
         self.items_json_bytes: bytes = DATA_PATH.read_bytes()
         self.overlay: dict[str, Any] = save_parser.load_mods(MODS_PATH)
+        self.quests: list[dict[str, Any]] = save_parser.load_quests(QUESTS_PATH)
         self.overlay_json_bytes: bytes = json.dumps(self.overlay, ensure_ascii=False).encode("utf-8")
         self.summary: dict[str, Any] = save_parser.empty_summary(self.items, self.overlay)
         self.last_sync: dict[str, Any] = {"method": None, "filename": None, "timestamp": None}
@@ -278,7 +280,7 @@ class AppState:
         )
         for p in files:
             try:
-                parsed = save_parser.parse_save_bytes(p.read_bytes(), self.items, self.overlay)
+                parsed = save_parser.parse_save_bytes(p.read_bytes(), self.items, self.overlay, self.quests)
                 self.summary = parsed
                 mtime = p.stat().st_mtime
                 self.last_sync = {
@@ -302,7 +304,7 @@ class AppState:
                 continue
 
     def apply_save(self, raw_bytes: bytes, filename: str, method: str) -> dict[str, Any]:
-        parsed = save_parser.parse_save_bytes(raw_bytes, self.items, self.overlay)
+        parsed = save_parser.parse_save_bytes(raw_bytes, self.items, self.overlay, self.quests)
         safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(filename).name) or "progress.sav"
         if safe_name.startswith("live_slot_"):
             dest = SAVES_DIR / "latest_live_progress.sav"

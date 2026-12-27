@@ -307,6 +307,66 @@ public final class SaveParser {
         return out;
     }
 
+    private static final int QUEST_NOT_READY = mmh3("NotReady", 0), QUEST_READY = mmh3("Ready", 0), QUEST_COMPLETE = mmh3("Complete", 0);
+
+    /** A condition from quests.json, in postfix order: a flag is on, a flag has one of some values, not, and, or. */
+    private static boolean holds(JSONArray rule, Map<Integer, Integer> table) throws Exception {
+        java.util.ArrayDeque<Boolean> stack = new java.util.ArrayDeque<>();
+        for (int i = 0; i < rule.length(); i++) {
+            JSONArray test = rule.optJSONArray(i);
+            if (test == null) {
+                boolean b = stack.pop();
+                String op = rule.getString(i);
+                if ("not".equals(op)) stack.push(!b);
+                else if ("and".equals(op)) stack.push(stack.pop() & b);
+                else stack.push(stack.pop() | b);
+                continue;
+            }
+            Integer now = table.get((int) test.getLong(1));
+            boolean yes = false;
+            if ("on".equals(test.getString(0))) {
+                yes = now != null && now != 0;
+            } else {
+                JSONArray values = test.getJSONArray(2);
+                for (int j = 0; j < values.length() && now != null; j++) yes |= now == (int) values.getLong(j);
+            }
+            stack.push(yes);
+        }
+        return stack.pop();
+    }
+
+    /** Quests that were started, with the places their current step leads to, and how many this game has. */
+    private static JSONObject questLog(JSONArray quests, Map<Integer, Integer> table) throws Exception {
+        int total = 0;
+        JSONArray started = new JSONArray();
+        for (int i = 0; quests != null && i < quests.length(); i++) {
+            JSONObject q = quests.getJSONObject(i);
+            Integer now = table.get((int) q.getLong("flag"));
+            if (now == null) continue; // a mod's quest, and this save does not have the mod
+            total++;
+            if (now == QUEST_NOT_READY || now == QUEST_READY) continue;
+            JSONObject entry = new JSONObject();
+            for (String k : new String[] {"id", "name", "kind", "mod"}) if (q.has(k)) entry.put(k, q.getString(k));
+            boolean done = now == QUEST_COMPLETE;
+            JSONArray at = new JSONArray();
+            JSONArray targets = done ? null : q.getJSONObject("steps").optJSONArray(Long.toString(now & 0xFFFFFFFFL));
+            for (int j = 0; targets != null && j < targets.length(); j++) {
+                JSONObject t = targets.getJSONObject(j);
+                if (t.has("off") && holds(t.getJSONArray("off"), table)) continue;
+                JSONObject place = new JSONObject();
+                for (String k : new String[] {"x", "y", "z", "layer"}) place.put(k, t.get(k));
+                at.put(place);
+            }
+            entry.put("done", done);
+            entry.put("at", at);
+            started.put(entry);
+        }
+        JSONObject out = new JSONObject();
+        out.put("total", total);
+        out.put("started", started);
+        return out;
+    }
+
     private static String stampIcon(int hash) {
         switch (hash) {
             case 0xB3005873: return "sword";
@@ -401,11 +461,12 @@ public final class SaveParser {
         res.put("medals", buildMedals(cats, 0, korokTotal));
         res.put("mods", evaluateMods(overlay, new HashMap<>(), new HashSet<>(), new JSONArray()));
         res.put("done_ids", new JSONArray());
+        res.put("quests", questLog(null, new HashMap<>()));
         res.put("discovered_ids", new JSONArray());
         return res;
     }
 
-    public static JSONObject parseSaveBytes(byte[] rawBytes, JSONArray items, JSONObject overlay) throws Exception {
+    public static JSONObject parseSaveBytes(byte[] rawBytes, JSONArray items, JSONObject overlay, JSONArray quests) throws Exception {
         ExtractedSave ex = extractProgressSav(rawBytes);
         byte[] buf = ex.buf;
         if (buf.length < TABLE_START + 8 || readU32LE(buf, 0) != HEADER_MAGIC) {
@@ -565,6 +626,7 @@ public final class SaveParser {
         res.put("done_ids", doneIds);
         res.put("later_ids", laterChests(overlay, table, guids));
         res.put("stamps", mapStamps(buf, table));
+        res.put("quests", questLog(quests, table));
         res.put("discovered_ids", discIds);
         return res;
     }

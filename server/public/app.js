@@ -91,6 +91,7 @@
     layer: localStorage.getItem("zeldaNotesLayer") || "surface",
     hideDone: localStorage.getItem("zeldaNotesHideDone") === "1",
     spoilerFree: localStorage.getItem("zeldaNotesSpoilerFree") === "1",
+    showQuests: localStorage.getItem("zeldaNotesQuests") !== "0",
     followLink: false,
     dropNoteMode: false,
     pendingNoteCoords: null,
@@ -170,6 +171,104 @@
       }));
     // A tap on the map has no height, and neither has a stamp, so navigation must not show one.
     return [...state.notes.map((n) => ({ ...n, y: undefined })), ...stamps];
+  }
+
+  // --- Quests -----------------------------------------------------------------
+  const QUEST_KINDS = { main: "Main Quest", adventure: "Side Adventure", shrine: "Shrine Quest", side: "Side Quest" };
+  const QUEST_PIN = "M12 2.5l3.4 3.7-1.8 9.3h-3.2L8.6 6.2zM12 17l2.4 2.4-2.4 2.4-2.4-2.4z";
+  const startedQuests = () => state.serverState?.quests?.started || [];
+
+  // The places the current step of a quest leads to, nearest to Link first.
+  function questPlaces(q) {
+    const places = q.at.map((t, i) => ({
+      ...t, y: t.y || undefined, quest: q.id, id: `quest:${q.id}:${i}`, title: q.name, tag: QUEST_KINDS[q.kind],
+      body: [q.mod ? `From ${q.mod}.` : "", q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
+    }));
+    return state.player.active ? places.sort((a, b) => distance2D(state.player, a) - distance2D(state.player, b)) : places;
+  }
+
+  // The named place around a spot, unless spoiler-free mode hides its name.
+  function placeName(spot) {
+    let best = null, bestDist = 400;
+    for (const it of state.items) {
+      if (it.cat !== "location" || it.layer !== spot.layer) continue;
+      const d = distance2D(it, spot);
+      if (d < bestDist) [best, bestDist] = [it, d];
+    }
+    return best && itemDisplayName(best) === best.name ? best.name : "";
+  }
+
+  function questWhere(places) {
+    if (!places.length) return "No fixed place for this step";
+    const p = places[0], near = placeName(p);
+    return [
+      places.length > 1 ? `${places.length} places` : "",
+      p.layer.toUpperCase(),
+      state.player.active ? `${Math.round(distance2D(state.player, p))} m ${cardinalDir(bearingDeg(state.player, p))}` : `X:${p.x.toFixed(0)} Z:${p.z.toFixed(0)}`,
+      near ? `near ${near}` : "",
+    ].filter(Boolean).join(" • ");
+  }
+
+  function renderQuests() {
+    const list = $("quest-list");
+    list.innerHTML = "";
+    const all = startedQuests();
+    const total = state.serverState?.quests?.total || 0;
+    const done = all.filter((q) => q.done).length;
+    $("quest-summary").textContent = total ? `${done} of ${total} complete • ${all.length - done} under way` : "";
+    const search = $("quest-search").value.trim().toLowerCase();
+    const kind = $("quest-kind").value;
+    const wantDone = $("quest-status").value === "done";
+    const shown = all.filter((q) => q.done === wantDone && (kind === "all" || q.kind === kind) && q.name.toLowerCase().includes(search));
+    if (!shown.length) {
+      list.innerHTML = `<div class="muted">${total ? "No quests match." : "Quests show up here once a save is loaded."}</div>`;
+      return;
+    }
+    for (const q of shown) {
+      const places = questPlaces(q);
+      const row = document.createElement("div");
+      row.className = "check-row" + (q.done ? " done" : "");
+      row.innerHTML = `
+        <div class="check-info">
+          <div class="check-name">${escapeHtml(q.name)} <span class="badge">${QUEST_KINDS[q.kind]}</span></div>
+          <div class="check-meta">${escapeHtml([q.done ? "Complete" : questWhere(places), q.mod].filter(Boolean).join(" • "))}</div>
+        </div>
+        ${places.length ? '<button class="btn-secondary" style="padding:6px 10px;font-size:12px">Map</button>' : ""}
+      `;
+      row.querySelector("button")?.addEventListener("click", () => {
+        const [p] = questPlaces(q); // Link may have moved since the list was drawn
+        switchTab("nav");
+        setLayer(p.layer);
+        if (map) map.setView([p.z, p.x], 6);
+        openNoteDetail(p);
+        renderNoteMarkers();
+      });
+      list.appendChild(row);
+    }
+  }
+
+  // A new save can move a quest on: follow it to its next place, or stop when there is none.
+  function followQuests() {
+    const now = (spot) => {
+      const q = startedQuests().find((x) => x.id === spot.quest);
+      const places = q ? questPlaces(q) : [];
+      return places.find((p) => p.x === spot.x && p.z === spot.z) || places[0] || null;
+    };
+    const { navTarget: going, selectedNote: open } = state;
+    if (open?.quest) {
+      const next = now(open);
+      if (next) openNoteDetail(next);
+      else closeDetail();
+    }
+    if (going?.quest) {
+      const next = now(going);
+      state.navTarget = next;
+      if (next && (next.x !== going.x || next.z !== going.z)) {
+        state.navArrived = false;
+        state.lastNavBucket = null;
+        speakGuidance(`Next place for ${next.title}`, true);
+      }
+    }
   }
 
   function modDetected(id) {
@@ -897,12 +996,17 @@
     if (!map || !noteLayerGroup) return;
     noteLayerGroup.clearLayers();
     const q = state.search.trim().toLowerCase();
-    for (const n of allNotes()) {
+    // Switched off in the filters, the quest you opened or follow still shows.
+    const wanted = (q) => state.showQuests || q.id === state.selectedNote?.quest || q.id === state.navTarget?.quest;
+    const quests = startedQuests().filter(wanted).flatMap(questPlaces);
+    for (const n of [...allNotes(), ...quests]) {
       if (n.layer !== state.layer) continue;
       if (q && !n.title.toLowerCase().includes(q) && !n.body.toLowerCase().includes(q)) continue;
       const icon = L.divIcon({
         className: "note-pin",
-        html: stampIconOf(n)
+        html: n.quest
+          ? `<div class="stamp-pin quest"><svg viewBox="0 0 24 24"><path d="${QUEST_PIN}"/></svg></div>`
+          : stampIconOf(n)
           ? `<div class="stamp-pin"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="${STAMPS[stampIconOf(n)][1]}"/></svg></div>`
           : `<div style="width:14px;height:14px;margin:13px;transform:rotate(45deg);background:#f2d58b;border:2px solid #0b1116;box-shadow:0 0 8px rgba(242,213,139,0.7)"></div>`,
         iconSize: [40, 40], // the pin itself is 14px; the rest is touch area
@@ -971,7 +1075,7 @@
   function openNoteDetail(note) {
     state.selectedNote = note;
     state.selectedItem = null;
-    $("detail-cat").textContent = note.bare ? note.tag : `Map Note • ${note.tag || "Reminder"}`;
+    $("detail-cat").textContent = note.bare || note.quest ? note.tag : `Map Note • ${note.tag || "Reminder"}`;
     $("detail-name").textContent = note.title;
     $("detail-coords").textContent = `${note.layer.toUpperCase()} • X: ${note.x.toFixed(0)}, Z: ${note.z.toFixed(0)}`;
     if (note.body) {
@@ -982,7 +1086,7 @@
     }
     $("detail-voice").replaceChildren(...(note.audio ? [voicePlayButton(note)] : []));
     $("btn-detail-toggle").classList.add("hidden");
-    $("btn-detail-delete").classList.toggle("hidden", Boolean(note.bare)); // stamps are removed in the game
+    $("btn-detail-delete").classList.toggle("hidden", Boolean(note.bare || note.quest)); // stamps are removed in the game
     $("btn-detail-note").classList.toggle("hidden", !note.bare);
     $("btn-detail-way").classList.add("hidden");
     $("detail-sheet").classList.remove("hidden");
@@ -1208,6 +1312,20 @@
       });
       grid.appendChild(chip);
     }
+    const quests = document.createElement("button");
+    quests.className = "filter-chip" + (state.showQuests ? " on" : "");
+    quests.innerHTML = `
+      <img src="/icons/quest.svg" alt="" />
+      <span>Quests Under Way</span>
+      <span class="filter-count">${startedQuests().filter((q) => q.at.length).length}</span>
+    `;
+    quests.addEventListener("click", () => {
+      state.showQuests = !state.showQuests;
+      localStorage.setItem("zeldaNotesQuests", state.showQuests ? "1" : "0");
+      buildFilterDrawer();
+      renderNoteMarkers();
+    });
+    grid.prepend(quests);
     buildModChips();
     updateFilterBadge();
   }
@@ -1814,6 +1932,7 @@
     state.discSet = new Set(s.discovered_ids || []);
     state.laterSet = new Set(s.later_ids || []);
     rebuildItems();
+    followQuests();
     showSaveStatus();
 
     if (s.ftp_defaults && !state.ftpShown) {
@@ -1835,7 +1954,8 @@
     renderMapMarkers();
     renderPlayerAndNav();
     renderChecklist();
-    const stamps = JSON.stringify(s.stamps || []);
+    renderQuests();
+    const stamps = JSON.stringify([s.stamps, s.quests]);
     if (stamps !== state.stampsShown) {
       state.stampsShown = stamps;
       renderNoteMarkers();
@@ -1876,6 +1996,14 @@
     state.activePhoto = null;
     const modal = $("photo-modal");
     if (modal) modal.classList.add("hidden");
+  }
+
+  function openSubtab(name) {
+    document.querySelectorAll(".subtab-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.subtab === name);
+      $(`subtab-${b.dataset.subtab}`).classList.toggle("hidden", b.dataset.subtab !== name);
+    });
+    if (name === "quests") renderQuests(); // distances from where Link is now
   }
 
   function switchTab(tab, scrollTargetId = null, isBack = false) {
@@ -2060,7 +2188,10 @@
       });
     }
     document.querySelectorAll(".launcher-tile").forEach((tile) => {
-      tile.addEventListener("click", () => switchTab(tile.dataset.goTab, tile.dataset.scroll || null));
+      tile.addEventListener("click", () => {
+        if (tile.dataset.subtab) openSubtab(tile.dataset.subtab);
+        switchTab(tile.dataset.goTab, tile.dataset.scroll || null);
+      });
     });
     document.querySelectorAll(".title-chip").forEach((chip) => {
       chip.addEventListener("click", () => {
@@ -2076,11 +2207,7 @@
     });
     document.querySelectorAll(".tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
     document.querySelectorAll(".subtab-btn").forEach((b) => {
-      b.addEventListener("click", () => {
-        document.querySelectorAll(".subtab-btn").forEach((x) => x.classList.toggle("active", x === b));
-        $("subtab-my-notes").classList.toggle("hidden", b.dataset.subtab !== "my-notes");
-        $("subtab-checklist").classList.toggle("hidden", b.dataset.subtab !== "checklist");
-      });
+      b.addEventListener("click", () => openSubtab(b.dataset.subtab));
     });
     document.querySelectorAll(".layer-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.layer === state.layer);
@@ -2102,7 +2229,12 @@
       $("btn-spoiler-free").classList.toggle("active", state.spoilerFree);
       renderMapMarkers();
       renderChecklist();
+      renderQuests();
     });
+
+    $("quest-search").addEventListener("input", renderQuests);
+    $("quest-kind").addEventListener("change", renderQuests);
+    $("quest-status").addEventListener("change", renderQuests);
 
     $("map-search").addEventListener("input", (ev) => {
       state.search = ev.target.value;

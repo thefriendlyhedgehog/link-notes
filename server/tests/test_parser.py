@@ -189,8 +189,46 @@ def test_moved_items() -> None:
     print("Moved item tests passed.")
 
 
+def test_quest_log() -> None:
+    h = save_parser.mmh3
+    items = save_parser.load_items(ROOT / "data" / "items.json")
+    quests = save_parser.load_quests(ROOT / "data" / "quests.json")
+    by = {q["id"]: q for q in quests}
+    assert len(by) == len(quests) and sum("mod" not in q for q in quests) == 253
+    for q in quests:
+        assert q["flag"] == h("Step_" + q["id"]) and q["name"] == q["name"].strip() != "", q["id"]
+        assert q["kind"] in ("main", "adventure", "shrine", "side")
+        for t in (t for at in q["steps"].values() for t in at):
+            assert abs(t["x"]) <= 6000 and abs(t["z"]) <= 5000 and t["layer"] == save_parser.layer_at(t["y"]), (q["id"], t)
+            save_parser._holds(t.get("off", [["on", 1]]), {})
+
+    def log(**steps):
+        raw = build_synthetic_save([(by[q]["flag"], h(v)) for q, v in steps.items()], [])
+        got = save_parser.parse_save_bytes(raw, items, None, quests)["quests"]
+        return got["total"], {q["id"]: q for q in got["started"]}
+
+    assert log() == (0, {})
+    total, got = log(HotSpringEgg="FindHotSpring", GoronPond="NotReady", AmberCollector="Ready", BuildHouse="Complete")
+    assert total == 4 and set(got) == {"HotSpringEgg", "BuildHouse"}
+    egg = got["HotSpringEgg"]
+    assert egg["name"] == "Simmerstone Springs" and egg["kind"] == "side" and not egg["done"] and "mod" not in egg
+    assert egg["at"] == by["HotSpringEgg"]["steps"][str(h("FindHotSpring"))] and len(egg["at"]) == 1
+    assert got["BuildHouse"]["done"] and got["BuildHouse"]["at"] == []
+
+    # The regional quest leads to the regions that are not done yet.
+    four = lambda **more: [t["x"] for t in log(SurveyOfFourVillages="2ndSageClear", **more)[1]["SurveyOfFourVillages"]["at"]]
+    everywhere = four()
+    assert len(everywhere) == 4 and len(four(SageOfFire="Complete", SageOfWind="Complete")) == 2
+    assert set(four(SageOfFire="Complete", SageOfZora="GoToBossArea")) < set(everywhere)
+    assert save_parser._holds([["on", 5], "not", ["in", 6, [7, 8]], "and"], {6: 8})
+    assert not save_parser._holds([["on", 5], "not", ["in", 6, [7, 8]], "and"], {5: 1, 6: 8})
+    assert save_parser._holds([["on", 5], ["in", 6, [7]], "or"], {5: 1})
+    print("Quest log tests passed.")
+
+
 if __name__ == "__main__":
     test_parse_raw_and_zip()
     test_mod_overlay()
     test_quest_chests_and_stamps()
     test_moved_items()
+    test_quest_log()

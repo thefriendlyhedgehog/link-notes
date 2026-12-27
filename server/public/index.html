@@ -131,7 +131,20 @@
               </span>
               <span class="tile-label">Photo Studio</span>
             </button>
-            <button class="launcher-tile tile-notes" data-go-tab="notes">
+            <button class="launcher-tile tile-quests" data-go-tab="notes" data-subtab="quests">
+              <span class="tile-icon">
+                <svg viewBox="0 0 64 64" fill="none">
+                  <path d="M2 18Q18 28 34 16T62 26M2 46Q18 36 34 50T62 40M18 2Q28 18 14 36T26 62M46 2Q36 22 50 40T38 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
+                  <!-- Rolled quest scroll with a mark -->
+                  <path d="M18 16h28v32H18z" fill="#fff1b0" stroke="#c89e46" stroke-width="1.5"/>
+                  <rect x="13" y="12" width="38" height="7" rx="3.5" fill="#f2d58b" stroke="#c89e46" stroke-width="1.5"/>
+                  <rect x="13" y="45" width="38" height="7" rx="3.5" fill="#f2d58b" stroke="#c89e46" stroke-width="1.5"/>
+                  <path d="M32 21.5l3.6 3.9-1.9 9.6h-3.4l-1.9-9.6zM32 37l2.7 2.7-2.7 2.7-2.7-2.7z" fill="#1c8f7b"/>
+                </svg>
+              </span>
+              <span class="tile-label">Quests</span>
+            </button>
+            <button class="launcher-tile tile-notes" data-go-tab="notes" data-subtab="my-notes">
               <span class="tile-icon">
                 <svg viewBox="0 0 64 64" fill="none">
                   <path d="M2 24Q16 14 32 22T62 12M2 48Q20 38 36 50T62 42M22 2Q14 20 26 40T18 62M46 2Q54 22 42 40T50 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
@@ -301,6 +314,7 @@
         <div class="page-pad">
           <div class="subtabs">
             <button class="subtab-btn active" data-subtab="my-notes">My Map Notes</button>
+            <button class="subtab-btn" data-subtab="quests">Quests</button>
             <button class="subtab-btn" data-subtab="checklist">100% Checklist</button>
           </div>
 
@@ -314,6 +328,26 @@
               </p>
             </div>
             <div id="notes-list" class="checklist-list"></div>
+          </div>
+
+          <!-- Sub-tab: Quests -->
+          <div id="subtab-quests" class="hidden">
+            <div class="checklist-controls">
+              <input id="quest-search" type="search" placeholder="Filter quests by name..." />
+              <select id="quest-kind" aria-label="Quest type">
+                <option value="all">All Quests</option>
+                <option value="main">Main Quests</option>
+                <option value="adventure">Side Adventures</option>
+                <option value="shrine">Shrine Quests</option>
+                <option value="side">Side Quests</option>
+              </select>
+              <select id="quest-status" aria-label="Quest progress">
+                <option value="active">Under Way</option>
+                <option value="done">Complete</option>
+              </select>
+            </div>
+            <div class="checklist-summary" id="quest-summary"></div>
+            <div id="quest-list" class="checklist-list"></div>
           </div>
 
           <!-- Sub-tab: 100% Checklist -->

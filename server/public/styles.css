@@ -936,13 +936,15 @@ html, body {
 /* Subtabs */
 .subtabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   margin-bottom: 14px;
 }
 
 .subtab-btn {
-  padding: 9px 12px;
+  padding: 9px 4px;
+  font-size: 12.5px;
+  white-space: nowrap;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--panel);
@@ -1202,6 +1204,10 @@ html, body {
   color: var(--text);
   padding: 9px 10px;
   font-size: 13px;
+}
+
+#quest-search {
+  grid-column: 1 / -1;
 }
 
 .checklist-summary {
@@ -1553,4 +1559,16 @@ html, body {
   width: 16px;
   height: 16px;
   fill: #f2d58b;
+}
+
+.stamp-pin.quest {
+  border-color: var(--cyan);
+}
+
+.stamp-pin.quest svg {
+  fill: var(--cyan);
+}
+
+.check-row .badge {
+  white-space: nowrap;
 }

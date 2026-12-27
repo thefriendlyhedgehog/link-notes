@@ -68,6 +68,7 @@ public final class LocalServer {
     private byte[] modsBytes;
     private JSONObject modsOverlay;
     private JSONArray itemsArray;
+    private JSONArray quests = new JSONArray();
     private Map<String, String> actorNames = new HashMap<>();
 
     private JSONObject summary;
@@ -132,6 +133,11 @@ public final class LocalServer {
             Log.w(TAG, "mods.json not loaded", e);
             modsBytes = "{\"mods\":[],\"items\":[]}".getBytes(StandardCharsets.UTF_8);
             modsOverlay = null;
+        }
+        try {
+            quests = new JSONArray(new String(readAsset("data/quests.json"), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.w(TAG, "quests.json not loaded", e);
         }
 
         try {
@@ -933,7 +939,7 @@ public final class LocalServer {
 
     /** storedAt: when the save was stored, or 0 for a new one, which is kept for the next start. */
     private void applySave(byte[] rawBytes, String filename, String source, long storedAt) throws Exception {
-        JSONObject parsed = SaveParser.parseSaveBytes(rawBytes, itemsArray, modsOverlay);
+        JSONObject parsed = SaveParser.parseSaveBytes(rawBytes, itemsArray, modsOverlay, quests);
         if (storedAt == 0) writeFileBytes(new File(savesDir, "latest_progress.sav"), rawBytes);
         synchronized (lock) {
             summary = parsed;
