@@ -335,8 +335,11 @@ public final class SaveParser {
         return stack.pop();
     }
 
-    /** Quests that were started, with the places their current step leads to, and how many this game has. */
-    private static JSONObject questLog(JSONArray quests, Map<Integer, Integer> table) throws Exception {
+    /**
+     * Quests that were started, with the places their current step leads to, and how many this game has.
+     * A quest that an installed mod renamed has that name here, as in the game.
+     */
+    private static JSONObject questLog(JSONArray quests, Map<Integer, Integer> table, JSONArray mods) throws Exception {
         int total = 0;
         JSONArray started = new JSONArray();
         for (int i = 0; quests != null && i < quests.length(); i++) {
@@ -347,6 +350,11 @@ public final class SaveParser {
             if (now == QUEST_NOT_READY || now == QUEST_READY) continue;
             JSONObject entry = new JSONObject();
             for (String k : new String[] {"id", "name", "kind", "mod"}) if (q.has(k)) entry.put(k, q.getString(k));
+            JSONObject names = q.optJSONObject("names");
+            for (int j = mods.length() - 1; names != null && j >= 0; j--) { // the first listed mod wins
+                JSONObject m = mods.getJSONObject(j);
+                if (m.getBoolean("detected") && names.has(m.getString("id"))) entry.put("name", names.getString(m.getString("id")));
+            }
             boolean done = now == QUEST_COMPLETE;
             JSONArray at = new JSONArray();
             JSONArray targets = done ? null : q.getJSONObject("steps").optJSONArray(Long.toString(now & 0xFFFFFFFFL));
@@ -461,7 +469,7 @@ public final class SaveParser {
         res.put("medals", buildMedals(cats, 0, korokTotal));
         res.put("mods", evaluateMods(overlay, new HashMap<>(), new HashSet<>(), new JSONArray()));
         res.put("done_ids", new JSONArray());
-        res.put("quests", questLog(null, new HashMap<>()));
+        res.put("quests", questLog(null, new HashMap<>(), new JSONArray()));
         res.put("discovered_ids", new JSONArray());
         return res;
     }
@@ -626,7 +634,7 @@ public final class SaveParser {
         res.put("done_ids", doneIds);
         res.put("later_ids", laterChests(overlay, table, guids));
         res.put("stamps", mapStamps(buf, table));
-        res.put("quests", questLog(quests, table));
+        res.put("quests", questLog(quests, table, mods));
         res.put("discovered_ids", discIds);
         return res;
     }

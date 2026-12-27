@@ -220,6 +220,17 @@ def test_quest_log() -> None:
     everywhere = four()
     assert len(everywhere) == 4 and len(four(SageOfFire="Complete", SageOfWind="Complete")) == 2
     assert set(four(SageOfFire="Complete", SageOfZora="GoToBossArea")) < set(everywhere)
+
+    # A mod's own quest name shows once the save has that mod.
+    overlay = save_parser.load_mods(ROOT / "data" / "mods.json")
+    flags = {m["id"]: m["flags"][0] for m in overlay["mods"]}
+    renamed = [q for q in quests if "names" in q]
+    assert renamed and all(set(q["names"]) <= set(flags) and q["name"] not in q["names"].values() for q in renamed)
+    for q in renamed:
+        for on, want in ((None, q["name"]), *q["names"].items()):
+            raw = build_synthetic_save([(q["flag"], h("Complete"))] + ([(flags[on], 0)] if on else []), [])
+            assert save_parser.parse_save_bytes(raw, items, overlay, quests)["quests"]["started"][0]["name"] == want
+
     assert save_parser._holds([["on", 5], "not", ["in", 6, [7, 8]], "and"], {6: 8})
     assert not save_parser._holds([["on", 5], "not", ["in", 6, [7, 8]], "and"], {5: 1, 6: 8})
     assert save_parser._holds([["on", 5], ["in", 6, [7]], "or"], {5: 1})

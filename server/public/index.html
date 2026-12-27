@@ -313,13 +313,13 @@
       <section id="view-notes" class="view scrollable">
         <div class="page-pad">
           <div class="subtabs">
-            <button class="subtab-btn active" data-subtab="my-notes">My Map Notes</button>
+            <button class="subtab-btn active" data-subtab="checklist">100% Checklist</button>
             <button class="subtab-btn" data-subtab="quests">Quests</button>
-            <button class="subtab-btn" data-subtab="checklist">100% Checklist</button>
+            <button class="subtab-btn" data-subtab="my-notes">My Map Notes</button>
           </div>
 
           <!-- Sub-tab: My Map Notes -->
-          <div id="subtab-my-notes">
+          <div id="subtab-my-notes" class="hidden">
             <div class="sync-card">
               <h3>Personal Hyrule Notes</h3>
               <p class="muted">
@@ -351,7 +351,7 @@
           </div>
 
           <!-- Sub-tab: 100% Checklist -->
-          <div id="subtab-checklist" class="hidden">
+          <div id="subtab-checklist">
             <div class="checklist-controls">
               <input id="checklist-search" type="search" placeholder="Filter checklist by name or region..." />
               <select id="checklist-cat"></select>
@@ -631,8 +631,8 @@ port=8766</pre>
         <span>Map</span>
       </button>
       <button class="tab-btn" data-tab="notes">
-        <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="t" d="M12 2.8A7.2 7.2 0 0 1 19.2 10C19.2 15.2 12 21.4 12 21.4S4.8 15.2 4.8 10A7.2 7.2 0 0 1 12 2.8Z"/><path fill="currentColor" stroke="none" d="M12 6.2L15.2 10L12 13.8L8.8 10Z"/></svg></span>
-        <span>Notes</span>
+        <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="t" d="M6 3.2H18A1.6 1.6 0 0 1 19.6 4.8V19.2A1.6 1.6 0 0 1 18 20.8H6A1.6 1.6 0 0 1 4.4 19.2V4.8A1.6 1.6 0 0 1 6 3.2Z"/><path d="M7.4 8.2L8.7 9.5L11 7M7.4 14.8L8.7 16.1L11 13.6M13.6 8.6H16.6M13.6 15.2H16.6"/></svg></span>
+        <span>Checklist</span>
       </button>
       <button class="tab-btn" data-tab="data">
         <span class="tab-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.4 2.8L10.8 8.2M15.6 2.8L13.2 8.2"/><circle class="t" cx="12" cy="14.6" r="6.6"/><path fill="currentColor" stroke="none" d="M12 10.6L13.1 13.5L16 14.6L13.1 15.7L12 18.6L10.9 15.7L8 14.6L10.9 13.5Z"/></svg></span>

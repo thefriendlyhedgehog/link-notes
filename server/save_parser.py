@@ -390,8 +390,13 @@ def _holds(rule: list[Any], table: dict[int, int]) -> bool:
     return stack.pop()
 
 
-def quest_log(quests: list[dict[str, Any]], table: dict[int, int]) -> dict[str, Any]:
-    """Quests that were started, with the places their current step leads to, and how many this game has."""
+def quest_log(
+    quests: list[dict[str, Any]], table: dict[int, int], mods: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Quests that were started, with the places their current step leads to, and how many this game has.
+
+    A quest that an installed mod renamed has that name here, as in the game."""
+    on = [m["id"] for m in mods if m["detected"]]
     total = 0
     started: list[dict[str, Any]] = []
     for q in quests:
@@ -402,6 +407,7 @@ def quest_log(quests: list[dict[str, Any]], table: dict[int, int]) -> dict[str, 
         if now in QUEST_NOT_STARTED:
             continue
         entry = {k: q[k] for k in ("id", "name", "kind", "mod") if k in q}
+        entry["name"] = next((q["names"][m] for m in on if m in q.get("names", {})), q["name"])
         entry["done"] = now == QUEST_COMPLETE
         entry["at"] = [] if entry["done"] else [
             {k: t[k] for k in ("x", "y", "z", "layer")}
@@ -499,7 +505,7 @@ def parse_save_bytes(
         "done_ids": done_ids + mod_done_ids,
         "later_ids": later_chests(overlay, table, mod_done_ids),
         "stamps": map_stamps(buf, table),
-        "quests": quest_log(quests or [], table),
+        "quests": quest_log(quests or [], table, mods),
         "discovered_ids": discovered_ids,
     }
 
