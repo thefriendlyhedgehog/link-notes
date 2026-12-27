@@ -15,6 +15,7 @@
 #include "choice.hpp"
 #include "koroks.hpp"
 #include "koroks_bin.h"
+#include "lists.hpp"
 #include "quests.hpp"
 #include "quests_bin.h"
 
@@ -42,11 +43,14 @@ public:
     koroks::Guide korokGuide;
     std::vector<uint16_t> koroksLeft;  // not found yet
     u64 korokFoundAt = 0;              // ms, 0 = none since the start
+    bool haveKoroks = false;           // the bridge has told which were found
+    lists::Match lists;                // whether the bridge has the same lists
     void (*onChoice)(const LnChoicePacket &) = nullptr; // the bridge told which choices it has
 
     void init() {
         haveTable = table.load(chests_bin, chests_bin_size) && questTable.load(quests_bin, quests_bin_size) &&
                     korokTable.load(koroks_bin, koroks_bin_size);
+        lists.init(table.id, questTable.id, korokTable.id);
         static constexpr SocketInitConfig config = {
             .tcp_tx_buf_size = 0x800,
             .tcp_rx_buf_size = 0x800,
@@ -92,6 +96,7 @@ public:
             socklen_t size = sizeof(from);
             const ssize_t n = recvfrom(m_fd, &in, sizeof(in), 0, reinterpret_cast<sockaddr *>(&from), &size);
             if (n < 0) break;
+            lists.packet(&in, size_t(n));
             if (ln_choice_ok(&in.c, n)) {
                 m_bridge = from;
                 m_cookie = in.c.cookie;
@@ -143,7 +148,7 @@ public:
 
     std::string status() const {
         if (!haveTable) return "Chest data is damaged";
-        if (!haveState) return "Save your game once to start";
+        if (!haveState || lists.differs()) return lists.advice();
         if (live) return "Following Link live";
         if (m_lastPos) return "Paused: where Link last was";
         return havePos() ? "Not live: using your last save" : "Waiting for Link's position";
@@ -183,7 +188,9 @@ private:
         if (!f) return;
         // Only the header, unless the game was saved since.
         LnStateHeader h;
-        const bool fresh = std::fread(&h, 1, sizeof(h), f) == sizeof(h) && h.guid_count <= LN_MAX_GUIDS && h.quest_count <= LN_MAX_WATCH && h.korok_count <= LN_MAX_KOROKS &&
+        const bool whole = std::fread(&h, 1, sizeof(h), f) == sizeof(h);
+        if (whole) lists.file(h);
+        const bool fresh = whole && h.guid_count <= LN_MAX_GUIDS && h.quest_count <= LN_MAX_WATCH && h.korok_count <= LN_MAX_KOROKS &&
                            !(haveState && h.checksum == state.head.checksum);
         std::vector<uint8_t> buf;
         size_t n = 0;
@@ -199,7 +206,7 @@ private:
         haveState = true;
         haveQuests = questState.load(questTable, state);
         questChanges++;
-        korokState.load(korokTable, state);
+        haveKoroks = korokState.load(korokTable, state);
         koroksLeft = korokState.left(korokTable);
         m_haveKoroks = false;
         refresh();

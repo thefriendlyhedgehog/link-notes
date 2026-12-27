@@ -59,9 +59,26 @@ final class Choice {
         return v;
     }
 
-    /** A change made in the app. */
+    /**
+     * A change made in the app: whole fields, or one step that leaves the rest as it is here, where the Switch
+     * may have changed it since the app looked. `skip` is one key, `unskip` a quest's flag in hex (all its
+     * places), `on` and `off` are bits of `kinds`.
+     */
     boolean change(JSONObject o) throws JSONException {
         String before = body();
+        if (o.has("skip") || o.has("unskip")) {
+            String gone = o.has("unskip") ? o.getString("unskip") : null;
+            if (o.has("skips") || (gone != null && !gone.matches("[0-9a-f]{8}"))) throw new JSONException("bad skip");
+            List<String> s = new ArrayList<>();
+            for (String key : skips) if (gone == null || !key.startsWith(gone)) s.add(key);
+            if (o.has("skip") && !s.contains(o.getString("skip"))) s.add(o.getString("skip"));
+            o.put("skips", new JSONArray(s));
+        }
+        if (o.has("on") || o.has("off")) {
+            long on = number(o, "on", 0, U32), off = number(o, "off", 0, U32);
+            if (o.has("kinds")) throw new JSONException("bad kinds");
+            o.put("kinds", (kinds | on) & ~off);
+        }
         set(o, rev);
         if (before.equals(body())) return false;
         rev += rev % 2 == 0 ? 2 : 1;
@@ -78,7 +95,8 @@ final class Choice {
 
     /** What to answer when the Switch says which number it has, or null. At most once a second. */
     String answer(long theirs, String token, long nowMs) {
-        if (theirs == rev || nowMs - answeredMs < 1000) return null;
+        long since = nowMs - answeredMs; // below 0 when the phone's clock was set back
+        if (theirs == rev || (since >= 0 && since < 1000)) return null;
         answeredMs = nowMs;
         if (theirs > rev) return "LNWANT\ntoken=" + token + "\n";
         return "LNCHOICE\ntoken=" + token + "\nrev=" + Long.toHexString(rev) + "\n" + body();

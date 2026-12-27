@@ -364,6 +364,7 @@ public final class SaveParser {
                 JSONObject start = q.getJSONObject("start");
                 entry.put("done", false);
                 entry.put("start", true);
+                entry.put("now", now & 0xFFFFFFFFL);
                 entry.put("who", start.optString("who", ""));
                 entry.put("at", start.getJSONArray("at"));
                 ready.put(entry);

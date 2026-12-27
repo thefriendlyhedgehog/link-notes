@@ -361,7 +361,7 @@ private:
         const quests::Status status = g_model.questState.status(q);
         p.name = g_model.questName(m_quest);
         if (!g_model.haveQuests || !g_model.havePos()) {
-            p.extra = g_model.haveState && !g_model.haveQuests ? "Save your game once to start" : g_model.status();
+            p.extra = g_model.haveState && !g_model.haveQuests ? g_model.lists.advice() : g_model.status();
         } else if (!m_haveSpot) {
             p.extra = m_skipped ? "Skipped for now" : status == quests::UnderWay ? "No fixed place for this step" : status == quests::CanStart ? "Where it starts isn't known" : stepText(q);
         } else {
@@ -403,6 +403,7 @@ private:
         if (opened) p.hint = std::string(g_model.table.kinds[g_model.justOpened] == chests::Addison ? "Done: " : "Opened: ") + g_model.table.text(g_model.table.all[g_model.justOpened].name);
         else if (g_model.korokFoundAt && now / 1000000ULL - g_model.korokFoundAt < 6000) p.hint = "Korok found";
         else if (m_steppedAt && now - m_steppedAt < 6'000'000'000ULL) p.hint = m_stepHint;
+        else if (g_model.lists.differs()) p.hint = g_model.lists.advice();
         else if (now - m_start < 8'000'000'000ULL) p.hint = "Ultrahand combo: back to the list";
         if (m_quest >= 0) {
             questPanel(p);
@@ -410,6 +411,10 @@ private:
         }
         if (m_korok >= 0) {
             korokPanel(p);
+            return p;
+        }
+        if (m_target < 0 && g_model.haveState && g_settings.only == Settings::Koroks && !g_model.haveKoroks) {
+            p.name = g_model.lists.advice();
             return p;
         }
         if (m_target < 0) {
@@ -723,7 +728,8 @@ public:
         auto *list = new tsl::elm::List();
         std::vector<Row> started = rows(quests::UnderWay), ready = rows(quests::CanStart);
         list->addItem(new tsl::elm::CategoryHeader("Under way: " + std::to_string(started.size())));
-        if (!g_model.haveQuests) list->addItem(paragraph({"Save your game once, so that Link Notes", "knows how far your quests are."}), 56);
+        if (!g_model.haveQuests) list->addItem(g_model.lists.differs() ? paragraph({"Needs the matching bridge: the subsdk2", "from the same download as this overlay."})
+                                                                      : paragraph({"Save your game once, so that Link Notes", "knows how far your quests are."}), 56);
         for (const Row &r : started) add(list, r);
         list->addItem(new tsl::elm::CategoryHeader("Can start now, closest first: " + std::to_string(ready.size())));
         if (ready.size() > StartRows) ready.resize(StartRows);
@@ -1011,7 +1017,7 @@ private:
             m_rows[i]->setText(k ? t.name(m_hits[i].index) : "-");
             m_rows[i]->setValue(k ? acrossText(at(*k)) + "  " + heightText(at(*k)) + (layer < 0 ? std::string(" ") + LayerName[k->layer] : "") : "");
         }
-        if (!g_model.haveState) return m_count->setText("Koroks");
+        if (!g_model.haveKoroks) return m_count->setText(std::string("Koroks: ") + g_model.lists.advice());
         const size_t all = g_model.koroksLeft.size();
         const size_t here = std::count_if(g_model.koroksLeft.begin(), g_model.koroksLeft.end(), [&](uint16_t i) { return layer < 0 || int(t.all[i].layer) == layer; });
         m_count->setText(std::to_string(here) + " left" + (here == all ? "" : std::string(" ") + LayerPhrase[layer] + ", " + std::to_string(all) + " in all"));
@@ -1063,14 +1069,16 @@ public:
                 return g_model.questState.status(q) == quests::UnderWay;
             })) + " under way");
         } else if (g_model.haveState) {
-            m_quests->setValue("needs matching bridge"); // built from another quest list than the overlay
+            m_quests->setValue(missing());
         }
         for (int k = 0; g_model.haveState && k < chests::KindCount; k++) m_sections[k]->setValue(std::to_string(g_model.openOf[k].size()) + " left");
-        if (g_model.haveState) m_koroks->setValue(std::to_string(g_model.koroksLeft.size()) + " left");
+        if (g_model.haveState) m_koroks->setValue(g_model.haveKoroks ? std::to_string(g_model.koroksLeft.size()) + " left" : missing());
         m_rows->refresh();
     }
 
 private:
+    static const char *missing() { return g_model.lists.differs() ? "needs matching bridge" : "save once"; }
+
     void showGoal() {
         m_skip->refresh();
         const int on = g_settings.nearOn();

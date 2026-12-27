@@ -243,6 +243,7 @@ def test_quest_log() -> None:
     raw = build_synthetic_save([(by["HotSpringEgg"]["flag"], h("Ready")), (by["GoronPond"]["flag"], h("NotReady"))], [])
     now = save_parser.parse_save_bytes(raw, items, None, quests)["quests"]
     assert now["total"] == 2 and now["started"] == [] and [q["id"] for q in now["ready"]] == ["HotSpringEgg"]
+    assert now["ready"][0]["now"] == save_parser.QUEST_READY  # with the flag, what a skipped start is called on the Switch
     assert now["ready"][0]["who"] == "Kima" and len(now["ready"][0]["at"]) == 1 and not now["ready"][0]["done"]
     assert sum(not q["start"]["at"] for q in quests) == 2
     for t in (t for q in quests for t in q["start"]["at"]):

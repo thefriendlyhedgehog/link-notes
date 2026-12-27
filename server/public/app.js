@@ -197,7 +197,7 @@
     // A part that is a quest of its own and under way leads to where that quest is now.
     const spots = q.at.map((t) => {
       const own = t.quest && startedQuests().find((x) => x.id === t.quest);
-      return own?.at.length ? { ...t, ...own.at[0], name: t.name, when: `Under way: ${own.name}` } : t;
+      return own?.at.length ? { ...t, ...own.at[0], name: t.name, when: `Under way: ${own.name}`, own: own.id } : t;
     });
     const places = spots.map((t, i) => ({
       ...t, y: t.y || undefined, quest: q.id, id: `quest:${q.id}:${i}`, title: q.name, tag: QUEST_KINDS[q.kind], starts: q.start ? { who: q.who } : undefined,
@@ -436,7 +436,7 @@
     if (on) state.nearOff.delete(kind);
     else state.nearOff.add(kind);
     localStorage.setItem("zeldaNotesNearOff", JSON.stringify([...state.nearOff]));
-    shareChoice({ kinds: Object.keys(NEAR_KINDS).reduce((bits, k, i) => bits | (nearOn(k) ? 1 << i : 0), 0) });
+    shareChoice({ [on ? "on" : "off"]: 1 << Object.keys(NEAR_KINDS).indexOf(kind) });
     goalChanged();
   }
 
@@ -463,9 +463,10 @@
 
   function skipStop() {
     if (!state.goalStop) return;
-    state.skips.add(skipKey(state.goalStop));
+    const key = skipKey(state.goalStop);
+    state.skips.add(key);
     saveSkips();
-    shareChoice({ skips: [...state.skips] });
+    shareChoice({ skip: key });
     goalChanged();
   }
 
@@ -477,40 +478,63 @@
   }
 
   // What is followed, switched on and skipped is the same in the overlay on the Switch: the newest
-  // change counts on both. The phone's server and the bridge pass it on.
-  async function shareChoice(change) {
-    try {
-      const r = await fetch("/api/choice", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
-      if (r.ok) keepChoice(await r.json());
-    } catch (_) {
-      // stays on this phone until the next change
-    }
+  // change counts on both. The phone's server and the bridge pass it on. Only what was changed here is
+  // sent, one change after another; the answer also has what the Switch changed since the last look.
+  let sharing = Promise.resolve(), shares = 0, answered = 0;
+  function shareChoice(change) {
+    const mine = ++shares;
+    sharing = sharing.then(async () => {
+      try {
+        const r = await fetch("/api/choice", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
+        const c = r.ok && await r.json();
+        if (c && mine === shares) takeChoice(c); // else the next answer has both changes
+      } catch (_) {
+        // stays on this phone until the next change
+      } finally {
+        answered = mine;
+      }
+    });
+    return sharing;
   }
 
+  // Asks for a change made on the Switch, unless something is being changed here at the same time.
+  async function fetchChoice() {
+    const before = shares;
+    if (answered !== before) return;
+    const c = await getJson("/api/choice");
+    if (shares === before) takeChoice(c);
+  }
+
+  // `waiting`: a quest was picked on the Switch that the last save here doesn't have yet.
   function keepChoice(c) {
     state.choice = c;
-    localStorage.setItem("zeldaNotesChoice", JSON.stringify({ rev: c.rev, goal: c.goal, only: c.only }));
+    localStorage.setItem("zeldaNotesChoice", JSON.stringify({ rev: c.rev, goal: c.goal, only: c.only, waiting: c.waiting }));
   }
 
-  // Changed on the Switch.
+  // Follows what was picked on the Switch; a quest this save doesn't have is looked for again in the next.
+  function followShared() {
+    const c = state.choice;
+    if (!c.waiting) return;
+    const q = c.goal && [...startedQuests(), ...readyQuests()].find((x) => x.flag === c.goal);
+    if (c.goal && !q) return;
+    keepChoice({ ...c, waiting: false });
+    const goal = q ? { type: "quest", id: q.id } : { type: "near", only: c.only };
+    if (sameGoal(goal, state.goal)) return;
+    state.goalStop = null;
+    saveGoal(goal);
+  }
+
+  // What both sides have now.
   function takeChoice(c) {
     const was = state.choice;
     if (c.rev === was.rev) return;
-    const q = c.goal && [...startedQuests(), ...readyQuests()].find((x) => x.flag === c.goal);
-    if (c.goal && !q && !state.serverState?.loaded) return; // tried again once the save is there
-    keepChoice(c);
+    // Only a goal that changed starts something here: after Stop on this phone it stays stopped.
+    keepChoice({ ...c, waiting: c.goal !== was.goal || c.only !== was.only || Boolean(was.waiting) });
     state.nearOff = new Set(Object.keys(NEAR_KINDS).filter((_, i) => !((c.kinds >> i) & 1)));
     localStorage.setItem("zeldaNotesNearOff", JSON.stringify([...state.nearOff]));
     state.skips = new Set(c.skips);
     saveSkips();
-    // Only a goal that changed starts something here: after Stop on this phone it stays stopped.
-    if (c.goal !== was.goal || c.only !== was.only) {
-      const goal = q ? { type: "quest", id: q.id } : c.goal ? null : { type: "near", only: c.only };
-      if (goal && !sameGoal(goal, state.goal)) {
-        state.goalStop = null;
-        saveGoal(goal);
-      }
-    }
+    followShared();
     goalChanged();
   }
 
@@ -589,7 +613,7 @@
       return wanted.includes(kind) && it.layer === state.player.layer && !isDone(it) && !isLater(it) && !covered(it.x, it.z) && !isSkipped(it);
     });
     if (wanted.includes("quests")) {
-      for (const q of startedQuests()) if (!q.done) left.push(...questPlaces(q).filter((p) => p.layer === state.player.layer && !isSkipped(p)));
+      for (const q of startedQuests()) if (!q.done) left.push(...questPlaces(q).filter((p) => !p.own && p.layer === state.player.layer && !isSkipped(p))); // a part that is a quest is listed as that quest
     }
     noteCave();
     const same = (it) => (last.quest ? it.quest === last.quest && it.x === last.x && it.z === last.z : it.id === (last.chest || last.id));
@@ -631,13 +655,15 @@
 
   function follow(goal) {
     state.goalStop = null;
+    const change = { goal: goal.type === "quest" ? questById(goal.id)?.flag || 0 : 0, only: goal.only || 0 };
+    keepChoice({ ...state.choice, ...change, waiting: false });
     if (goal.type === "quest") { // picked by hand: its skipped places count again
-      const flag = hex8(questById(goal.id)?.flag || 0);
-      for (const key of [...state.skips]) if (key.startsWith(flag)) state.skips.delete(key);
+      change.unskip = hex8(change.goal);
+      for (const key of [...state.skips]) if (key.startsWith(change.unskip)) state.skips.delete(key);
       saveSkips();
     }
     saveGoal(goal);
-    shareChoice({ goal: goal.type === "quest" ? questById(goal.id)?.flag || 0 : 0, only: goal.only || 0, skips: [...state.skips] });
+    shareChoice(change);
     updateGoal();
     if (state.goalStop) startNavigation(state.goalStop, true);
     else renderPlayerAndNav();
@@ -647,6 +673,7 @@
 
   function stopFollowing() {
     if (!state.goal) return;
+    keepChoice({ ...state.choice, waiting: false });
     saveGoal(null);
     state.goalStop = null;
     state.navTarget = null;
@@ -2395,6 +2422,7 @@
       $("live-status-text").textContent = `Active telemetry source: ${s.live.source}`;
     }
     handleLiveMemory(s.live);
+    followShared();
     updateGoal();
     renderPlayData();
     renderMapMarkers();
@@ -3032,7 +3060,7 @@
           if (state.lastSharingRev !== null) await loadSharingData();
           state.lastSharingRev = live.sharing_rev;
         }
-        if (live.choice_rev !== undefined && live.choice_rev !== state.choice.rev) takeChoice(await getJson("/api/choice"));
+        if (live.choice_rev !== undefined && live.choice_rev !== state.choice.rev) await fetchChoice();
         if (live.active && live.source !== "save_pos") {
           setPlayerPos(live, false);
         } else {

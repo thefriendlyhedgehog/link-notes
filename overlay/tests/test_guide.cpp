@@ -4,6 +4,7 @@
 #include <cstdio>
 #include "arrow.hpp"
 #include "chests.hpp"
+#include "lists.hpp"
 #include "repaint.hpp"
 using namespace chests;
 
@@ -21,7 +22,44 @@ static void tip(arrow::Style style, float angle, float &x, float &y) {
     assert(best > 90 && best < 103);
 }
 
+// What the player is told when the bridge has other lists than the overlay.
+static void matching() {
+    const std::string save = "Save your game once to start", bridge = "Needs the matching bridge";
+    const uint32_t magic[] = {LN_LIVE_MAGIC, LN_QUEST_MAGIC, LN_KOROK_MAGIC};
+    const auto says = [](lists::Match &m, uint32_t what, uint32_t list) { const uint32_t p[] = {what, list, 0}; m.packet(p, sizeof(p)); };
+    LnStateHeader file{};
+    file.magic = LN_STATE_MAGIC, file.version = LN_STATE_VERSION, file.quest_table_id = 2, file.korok_table_id = 3;
+    for (uint32_t i = 0; i < 3; i++) {
+        lists::Match m;
+        m.init(1, 2, 3);
+        assert(!m.differs() && m.advice() == save);
+        m.file(file);
+        assert(m.advice() == save);
+        for (uint32_t k = 0; k < 3; k++) says(m, magic[k], k + 1);
+        says(m, LN_POS_MAGIC, 9), says(m, LN_CHOICE_MAGIC, 9), m.packet(magic, 4);
+        assert(!m.differs());
+        says(m, magic[i], 9); // any one of the three lists
+        assert(m.differs() && m.advice() == bridge);
+        says(m, magic[i], i + 1); // the right bridge was put in
+        assert(!m.differs() && m.advice() == save);
+    }
+    // A file from another bridge: saving helps only if that bridge was replaced since.
+    for (int old = 0; old < 3; old++) {
+        LnStateHeader h = file;
+        (old == 0 ? h.version : old == 1 ? h.quest_table_id : h.korok_table_id)++;
+        lists::Match m;
+        m.init(1, 2, 3);
+        m.file(h);
+        assert(!m.differs() && m.advice() == std::string("Save once or update bridge"));
+        says(m, LN_LIVE_MAGIC, 1);
+        assert(m.advice() == save);
+        says(m, LN_LIVE_MAGIC, 9);
+        assert(m.advice() == bridge);
+    }
+}
+
 int main() {
+    matching();
     const float quarter = 1.5707963f;
     assert(near(heading({0, 0, -1}), 0) && near(heading({1, 0, 0}), quarter) && near(heading({0, 0, 1}), 2 * quarter));
     assert(near(heading({0, 1, 0}), 0)); // looking straight up: no usable direction

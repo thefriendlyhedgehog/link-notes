@@ -112,16 +112,30 @@ def check(choice, tmp: Path) -> None:
     same(4, 0, 3, 0, [])
     overlay("c 7 0 1 0"); overlay("c 8 0 1 0")               # two quick changes
     same(7, 8, 0, 1, [])
+    # The Switch changed something the app hasn't seen yet: one step made in the app leaves that alone.
+    flag = 0x1234ABCD
+    key = lambda n: f"{flag:08x}{n:08x}"
+    overlay(f"c 8 0 9 {big}")
+    same(9, 8, 0, 9, [big])
+    assert choice.change({"skip": key(1)}) and not choice.change({"skip": key(1)})
+    assert choice.change({"skip": key(2)}) and choice.change({"off": 8}) and choice.change({"on": 2}) and not choice.change({"on": 1})
+    same(16, 8, 0, 3, [big, int(key(1), 16), int(key(2), 16)])
+    assert choice.change({"goal": flag, "only": 0, "unskip": f"{flag:08x}"})
+    same(18, flag, 0, 3, [big])
+    choice.change({"goal": 8, "kinds": 1})
+    # The phone's clock is set back: it still answers, at most once a second.
+    assert choice.answer(1, TOKEN, phone.now + 5000) and choice.answer(1, TOKEN, phone.now) and not choice.answer(1, TOKEN, phone.now + 0.5)
     many = list(range(1 << 60, (1 << 60) + 64))
     choice.change({"skips": [f"{k:016x}" for k in [5, *many]]})  # the most that fits; the oldest one goes
-    same(8, 8, 0, 1, many)
+    same(22, 8, 0, 1, many)
     phone.got.clear(); turn()
     assert phone.got == ["pos"] * 2, phone.got               # in agreement: nothing but positions
     game[0].p.stdin.close()                                  # the game was started again: its bridge knows nothing
     bridge = game[0] = Program(str(tmp / "bridge"), TOKEN)
-    same(8, 8, 0, 1, many)
+    same(22, 8, 0, 1, many)
     # Bad input is refused
-    for bad in ({"goal": -1}, {"only": 9}, {"kinds": 256}, {"skips": ["x"]}, {"skips": ["A" * 16]}, {"goal": 1 << 32}):
+    for bad in ({"goal": -1}, {"only": 9}, {"kinds": 256}, {"skips": ["x"]}, {"skips": ["A" * 16]}, {"goal": 1 << 32},
+                {"skip": "x"}, {"skip": key(3), "skips": []}, {"unskip": ""}, {"unskip": 5}, {"on": 256}, {"off": -1}, {"on": 2, "kinds": 0}):
         before = choice.json()
         try:
             choice.change(bad)
@@ -138,7 +152,7 @@ def check(choice, tmp: Path) -> None:
                 good.replace("rev=64\n", ""), good.replace("rev=64", "rev=1"), "LNCH" + "\0" * 40, "LNWANT\ntoken=x\n", "ZNPAIR\n" + good):
         s.sendto(bad.encode(), addr)
         time.sleep(0.01)
-        assert bridge(f"r {phone.port}")[0] == "8", bad
+        assert bridge(f"r {phone.port}")[0] == "22", bad
     s.sendto(good.encode(), addr); time.sleep(0.01)
     assert bridge(f"r {phone.port}")[:4] == ["100", "1", "0", "1"]
 

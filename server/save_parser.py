@@ -413,7 +413,7 @@ def quest_log(
         entry["name"] = next((q["names"][m] for m in on if m in q.get("names", {})), q["name"])
         entry["flag"] = q["flag"]
         if now == QUEST_READY:  # everything it waits for has happened: it can be started
-            ready.append({**entry, "done": False, "start": True, "who": q["start"].get("who", ""), "at": q["start"]["at"]})
+            ready.append({**entry, "done": False, "start": True, "now": now, "who": q["start"].get("who", ""), "at": q["start"]["at"]})
             continue
         entry["done"] = now == QUEST_COMPLETE
         entry["now"] = now  # with the flag, what the overlay calls this step

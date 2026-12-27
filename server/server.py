@@ -240,8 +240,22 @@ class Choice:
         self.rev = int(rev)
 
     def change(self, o: dict[str, Any]) -> bool:
-        """A change made in the app."""
+        """A change made in the app: whole fields, or one step that leaves the rest as it is here, where the
+        Switch may have changed it since the app looked. `skip` is one key, `unskip` a quest's flag in hex
+        (all its places), `on` and `off` are bits of `kinds`."""
         before = self.values
+        o = dict(o)
+        if "skip" in o or "unskip" in o:
+            key, gone = o.get("skip"), o.get("unskip")
+            if "skips" in o or (gone is not None and not re.fullmatch("[0-9a-f]{8}", gone)):
+                raise ValueError("bad skip")
+            skips = [s for s in before["skips"] if gone is None or not s.startswith(gone)]
+            o["skips"] = skips if "skip" not in o or key in skips else [*skips, key]
+        if "on" in o or "off" in o:
+            on, off = int(o.get("on", 0)), int(o.get("off", 0))
+            if "kinds" in o or on < 0 or off < 0:
+                raise ValueError("bad kinds")
+            o["kinds"] = (before["kinds"] | on) & ~off
         self._set(o, self.rev)
         if self.values == before:
             return False
