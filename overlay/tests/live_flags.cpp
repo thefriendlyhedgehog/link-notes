@@ -19,6 +19,7 @@ static int is_readable(u64 addr, u64 size) {
 #include "live_flags.h"
 #include "mod_flags.h"
 #include "quest_flags.h"
+#include "korok_flags.h"
 
 static std::vector<uint8_t> slurp(const char *p) {
     std::ifstream f(p, std::ios::binary);
@@ -76,12 +77,42 @@ int main(int, char **argv) {
         assert(!ln_read_progress(m, 12345));
         // All quests in one go say the same as one at a time.
         static u32 all[std::size(k_quest_flags)];
-        assert(ln_read_quests(m, k_quest_flags, std::size(k_quest_flags), all) == std::set<u32>(std::begin(k_need_flags), std::end(k_need_flags)).size());
+        assert(ln_read_flags(m, 0, k_quest_flags, std::size(k_quest_flags), all, 0) == std::set<u32>(std::begin(k_need_flags), std::end(k_need_flags)).size());
         for (u32 i = 0; i < std::size(k_quest_flags); i++) assert(all[i] == ln_read_progress(m, k_quest_flags[i]));
         p.magic = LN_LIVE_MAGIC;
         p.table_id = LN_TABLE_ID;
         return p;
     };
+    // On/off flags: every hidden korok, every third one found, in a table with other flags.
+    {
+        const u32 n = std::size(k_korok_hidden), space = 1931;
+        std::vector<u32> names(space * 2), out(n);
+        std::vector<u8> bools(0x18 * (n + 5), 0xee);
+        const auto put_name = [&](u32 name, u32 entry) {
+            u32 at = name % space;
+            while (names[at * 2]) at = (at + 1) % space;
+            names[at * 2] = name, names[at * 2 + 1] = entry;
+        };
+        for (u32 i = 0; i < n; i++) {
+            put_name(k_korok_hidden[i], n + 4 - i);
+            bools[0x18 * (n + 4 - i) + 0x16] = i % 3 == 0;
+        }
+        put(mgr, LN_BOOL_COUNT, n + 5);
+        put(mgr, LN_BOOL_LIST, map(bools.data(), bools.size()));
+        put(mgr, LN_BOOL_INDEX, map(names.data(), names.size() * 4));
+        put(mgr, LN_BOOL_SLOTS, space);
+        assert(ln_read_flags(u64(mgr.data()), 1, k_korok_hidden, n, out.data(), LN_UNKNOWN) == n);
+        for (u32 i = 0; i < n; i++) assert(out[i] == (i % 3 == 0));
+        const u32 other = 12345;
+        assert(!ln_read_flags(u64(mgr.data()), 1, &other, 1, out.data(), LN_UNKNOWN) && out[0] == LN_UNKNOWN);
+        put(mgr, LN_BOOL_COUNT, u32(5)); // entry numbers past the end are not followed
+        assert(ln_read_flags(u64(mgr.data()), 1, k_korok_hidden, n, out.data(), 0) == 0);
+        put(mgr, LN_BOOL_COUNT, n + 5);
+        g_mapped.erase(u64(names.data()));
+        assert(!ln_read_flags(u64(mgr.data()), 1, k_korok_hidden, n, out.data(), 0));
+        g_mapped.erase(u64(bools.data()));
+        put(mgr, LN_BOOL_LIST, u64(0));
+    }
     std::vector<uint16_t> fresh;
     const auto has = [&](const std::vector<uint16_t> &v, uint16_t i) { return std::find(v.begin(), v.end(), i) != v.end(); };
 
@@ -137,7 +168,7 @@ int main(int, char **argv) {
     assert(!ln_read_opened(u64(mgr.data()), k_chest_guids, std::size(k_chest_guids), p.opened, &found));
     u32 one;
     g_mapped.erase(u64(enums.data()));
-    assert(!ln_read_quests(u64(mgr.data()), k_need_flags, 1, &one) && !one);
+    assert(!ln_read_flags(u64(mgr.data()), 0, k_need_flags, 1, &one, LN_UNKNOWN) && one == LN_UNKNOWN);
     var = 0;
     assert(!ln_flag_manager(base));
     var = u64(mgr.data());

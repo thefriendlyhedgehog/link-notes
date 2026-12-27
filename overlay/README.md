@@ -3,7 +3,8 @@
 Leads you to the next step of a TOTK quest, or to the nearest unopened chests. No phone needed. Called Nearest Chests up to 0.4.7; the file is still `nearest-chests.ovl`.
 
 - **Quests** lists the quests under way and the 15 closest ones that can be started. Each has the step it is on, what to do now, where that is, and what is left when there are several things to do in any order.
-- **Start GPS** with nothing picked leads to whatever is closest: a step of a quest under way or a chest. The first screen lists the closest of both.
+- **Start GPS** with nothing picked leads to whatever is closest: a step of a quest under way, a chest or a korok. The first screen lists the closest of them. *Koroks count as closest* in Settings leaves koroks out of this.
+- **Koroks** lists the closest ones not found yet, hidden ones and the ones who want to reach a friend. A found korok leaves the list about a second later.
 - **Skip** in the menu leaves out what the GPS led to last and goes on to the next. A skipped quest place counts again on the quest's next step; *Bring back skipped* undoes all of them.
 - Chests are sorted into **Outfits, Weapons & Shields, Old Maps, Sage's Wills** and **Other Chests**, each with how many are left. *Follow the closest* leads from one to the next within that section only.
 - **Follow with the GPS** keeps leading to that quest until you stop it, also after a restart. It goes on to the next step about a second after the game does. Steps without a fixed place say so.
@@ -25,9 +26,9 @@ Leads you to the next step of a TOTK quest, or to the nearest unopened chests. N
 | Data | Route |
 | --- | --- |
 | Link's position | The bridge sends a small UDP packet to `127.0.0.1:8768` up to 20 times a second. |
-| Opened chests, quests, mod flags, saved position | After a game save, the bridge writes `SD:/kaihen/config/link-notes-state.bin` (a few KB, with a checksum). |
+| Opened chests, quests, koroks, mod flags, saved position | After a game save, the bridge writes `SD:/kaihen/config/link-notes-state.bin` (a few KB, with a checksum). |
 
-Without position packets, the list uses the place where you last saved. About once a second the bridge also reads the running game's own flags (`bridge/live_flags.h`): which of the listed chests are open and how far every quest is. It only reads, and only on the game build it knows (Tears of the Kingdom - Nintendo Switch 2 Edition, build `6fc84352f8ff2990`). On any other build the list updates when the game saves. Both formats are in `bridge/overlay_link.h`.
+Without position packets, the list uses the place where you last saved. About once a second the bridge also reads the running game's own flags (`bridge/live_flags.h`): which of the listed chests are open how far every quest is and which koroks were found. It only reads, and only on the game build it knows (Tears of the Kingdom - Nintendo Switch 2 Edition, build `6fc84352f8ff2990`). On any other build the list updates when the game saves. Both formats are in `bridge/overlay_link.h`.
 
 ## Build
 
@@ -41,7 +42,7 @@ The result is `overlay/out/switch/.overlays/nearest-chests.ovl`. The overlay als
 
 ## Test on a PC
 
-Runs the bridge's own state writer and the overlay's list code on real saves, and compares chests and quests with `save_parser.py`:
+Runs the bridge's own state writer and the overlay's list code on real saves, and compares chests, quests and koroks with `save_parser.py`:
 
 ```bash
 python3 overlay/tests/test_overlay.py /path/to/jksv-backups

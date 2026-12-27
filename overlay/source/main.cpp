@@ -80,6 +80,8 @@ std::string spotText(const quests::Quest &q, const quests::Spot &spot) {
     return s;
 }
 
+chests::Vec3 at(const koroks::Korok &k) { return {k.x, k.y, k.z}; }
+
 int layerFilter() { return g_settings.onlyLayer ? g_model.layer : -1; }
 
 // Runs its callback about three times a second, and at once on the first call.
@@ -127,7 +129,7 @@ public:
             if (!(keys & HidNpadButton_A) || !ready()) return false;
             g_settings.skips.add(g_model.target.key);
             g_settings.saveSkips();
-            g_model.guide.unpin();
+            g_model.unpin();
             startGps();
             return true;
         });
@@ -187,6 +189,13 @@ public:
             return;
         }
         noteStep(now);
+        m_korok = -1;
+        if (g_settings.only == Settings::Koroks || g_model.korokGuide.pinned()) {
+            m_target = m_door = -1;
+            m_korok = closestKorok();
+            remember();
+            return;
+        }
         const std::vector<uint16_t> &open = g_model.openOf[g_settings.chestKind()];
         if (g_settings.skips.keys().empty()) {
             m_target = g_model.havePos() ? g_model.guide.pick(g_model.table, open, g_model.pos, layerFilter()) : -1;
@@ -261,11 +270,13 @@ private:
     void remember() const {
         const quests::Table &t = g_model.questTable;
         const uint64_t key = m_quest >= 0 ? (m_haveSpot ? quests::placeKey(t, g_model.questState, t.all[m_quest], *m_spot.at) : 0)
+                             : m_korok >= 0 ? koroks::key(g_model.korokTable.all[m_korok])
                              : m_target >= 0 ? g_model.table.all[m_target].guid : 0;
         if (key == g_model.target.key) return;
         g_model.target.key = key;
         if (!key) return;
-        if (m_quest < 0) g_model.target.name = g_model.table.text(g_model.table.all[m_target].name);
+        if (m_korok >= 0 && m_quest < 0) g_model.target.name = "this korok";
+        else if (m_quest < 0) g_model.target.name = g_model.table.text(g_model.table.all[m_target].name);
         else g_model.target.name = m_spot.part ? t.text(m_spot.part->name) : g_model.questName(m_quest);
     }
 
@@ -284,8 +295,20 @@ private:
         m_stepHint = g_model.questState.status(q) == quests::Done ? std::string("Complete: ") + g_model.questName(m_watched) : "Next step: see Quests for what to do";
     }
 
-    // With nothing picked: the closest quest step or chest. m_target is the closest chest already.
-    // Another kind of thing to find, such as Koroks, gets its own distance here.
+    int closestKorok() {
+        if (!g_model.havePos()) return -1;
+        const std::vector<uint16_t> *left = &g_model.koroksLeft;
+        if (!g_settings.skips.keys().empty()) {
+            m_wanted.clear();
+            for (uint16_t i : *left)
+                if (!g_settings.skips.has(koroks::key(g_model.korokTable.all[i]))) m_wanted.push_back(i);
+            left = &m_wanted;
+        }
+        return g_model.korokGuide.pick(g_model.korokTable, *left, g_model.pos, layerFilter());
+    }
+
+    // With nothing picked: the closest quest step, chest or korok. m_target is the closest chest already.
+    // Another kind of thing to find gets its own distance here.
     void closest() {
         const int layer = layerFilter();
         if (m_changes != g_model.questChanges || m_leadsLayer != layer) {
@@ -294,11 +317,15 @@ private:
             m_leads.find(g_model.questTable, g_model.questState, layer, g_settings.skips);
         }
         const quests::Spot *s = m_questGuide.pick(m_leads.spots, g_model.pos);
+        const int korok = g_settings.koroks ? closestKorok() : -1;
         const float none = quests::Closest::Nowhere;
         const float dist[] = {m_target >= 0 ? chests::distance(g_model.pos, g_model.table.all[m_target]) : none,
-                              s ? quests::distance(g_model.pos, *s->at) : none};
-        if (m_closest.pick(dist) != 1) return;
-        m_target = -1;
+                              s ? quests::distance(g_model.pos, *s->at) : none,
+                              korok >= 0 ? koroks::distance(g_model.pos, g_model.korokTable.all[korok]) : none};
+        const int kind = m_closest.pick(dist);
+        if (kind > 0) m_target = -1;
+        if (kind == 2) m_korok = korok;
+        if (kind != 1) return;
         m_quest = m_leads.quest[s - m_leads.spots.data()];
         m_spot = *s;
         m_haveSpot = true;
@@ -333,6 +360,20 @@ private:
         }
     }
 
+    void korokPanel(Panel &p) const {
+        const koroks::Korok &k = g_model.korokTable.all[m_korok];
+        const chests::Vec3 to = at(k);
+        lead(p, to);
+        p.name = g_model.korokTable.name(m_korok);
+        p.height = heightText(to);
+        const bool friends = size_t(m_korok) >= g_model.korokTable.hidden;
+        if (!g_model.live) p.extra = "Position not live";
+        else if (int(k.layer) != g_model.layer) p.extra = std::string("It's ") + LayerPhrase[k.layer];
+        else if (chests::distance(g_model.pos, to) < 10.f) p.extra = friends ? "Take it to its friend" : "You're here, look around";
+        else if (chests::across(g_model.pos, to) < 10.f) p.extra = to.y > g_model.pos.y ? "Right above you" : "Right below you";
+        else p.extra = friends ? "Wants to reach its friend" : "Hidden korok";
+    }
+
     // What the panel shows right now.
     Panel panel(u64 now) const {
         Panel p;
@@ -342,14 +383,20 @@ private:
         p.accent = tsl::gfx::Renderer::a(g_model.live ? g_settings.arrowColor() : tsl::Color(0x9, 0x9, 0x9, 0xF)).rgba;
         const bool opened = g_model.justOpened >= 0 && now / 1000000ULL - g_model.justOpenedAt < 6000;
         if (opened) p.hint = std::string("Opened: ") + g_model.table.text(g_model.table.all[g_model.justOpened].name);
+        else if (g_model.korokFoundAt && now / 1000000ULL - g_model.korokFoundAt < 6000) p.hint = "Korok found";
         else if (m_steppedAt && now - m_steppedAt < 6'000'000'000ULL) p.hint = m_stepHint;
         else if (now - m_start < 8'000'000'000ULL) p.hint = "Ultrahand combo: back to the list";
         if (m_quest >= 0) {
             questPanel(p);
             return p;
         }
+        if (m_korok >= 0) {
+            korokPanel(p);
+            return p;
+        }
         if (m_target < 0) {
-            p.name = g_model.haveState && g_model.havePos() ? g_settings.only == Settings::Anything ? std::string("Nothing left to find here") : std::string("No ") + Sections[g_settings.chestKind()].many + " left here" : g_model.status();
+            p.name = g_model.haveState && g_model.havePos() ? g_settings.only == Settings::Anything ? std::string("Nothing left to find here")
+                     : g_settings.only == Settings::Koroks ? std::string("No koroks left here") : std::string("No ") + Sections[g_settings.chestKind()].many + " left here" : g_model.status();
             if (g_model.haveState && g_model.havePos() && !g_settings.skips.keys().empty()) p.extra = "Skipped ones can be brought back";
             return p;
         }
@@ -397,7 +444,7 @@ private:
     }
 
     static inline u32 s_oldX = 0, s_oldEdge = 0;
-    int m_target = -1, m_door = -1, m_quest = -1;
+    int m_target = -1, m_door = -1, m_quest = -1, m_korok = -1;
     std::vector<quests::Spot> m_spots;
     quests::Guide m_questGuide;
     quests::Spot m_spot{};
@@ -426,9 +473,11 @@ public:
         auto *frame = new tsl::elm::OverlayFrame("Link Notes", "Settings");
         auto *list = new tsl::elm::List();
 
-        list->addItem(new tsl::elm::CategoryHeader("Which chests"));
+        list->addItem(new tsl::elm::CategoryHeader("What to find"));
         toggle(list, "Only the layer I'm on", g_settings.onlyLayer);
-        list->addItem(paragraph({"Layers are the Sky, the Surface and the Depths.", "Off: chests on every layer are listed."}), 60);
+        list->addItem(paragraph({"Layers are the Sky, the Surface and the Depths.", "Off: things on every layer are listed."}), 60);
+        toggle(list, "Koroks count as closest", g_settings.koroks);
+        list->addItem(paragraph({"Off: koroks only show in their own section.", "Quests and chests always count."}), 60);
 
         list->addItem(new tsl::elm::CategoryHeader("GPS"));
         toggle(list, "Arrow turns with Link", g_settings.turnArrow);
@@ -483,6 +532,7 @@ public:
         go->setClickListener([index = m_index, only = m_only](u64 keys) {
             if (!(keys & HidNpadButton_A) || !isThere(index)) return false;
             follow(0, only); // one goal, one arrow
+            g_model.unpin();
             g_model.guide.pin(index);
             if (const uint64_t guid = g_model.table.all[index].guid; g_settings.skips.has(guid)) {
                 g_settings.skips.drop(guid);
@@ -699,7 +749,19 @@ private:
 // The setting that leads to one section, or to every chest.
 int onlyKind(int kind) { return kind == chests::All ? int(Settings::AllChests) : kind; }
 
-// Rows with the closest quests and chests together.
+// The GPS to one korok, also when it was skipped before.
+void guideToKorok(int index) {
+    const uint64_t key = koroks::key(g_model.korokTable.all[index]);
+    if (g_settings.skips.has(key)) {
+        g_settings.skips.drop(key);
+        g_settings.saveSkips();
+    }
+    g_model.unpin();
+    g_model.korokGuide.pin(index);
+    startGps();
+}
+
+// Rows with the closest quests, chests and koroks together.
 class NearRows {
 public:
     NearRows(tsl::elm::List *list, size_t count) {
@@ -707,7 +769,10 @@ public:
             auto *row = m_rows.emplace_back(new tsl::elm::ListItem("-"));
             row->setClickListener([this, i](u64 keys) {
                 if (!(keys & HidNpadButton_A) || i >= m_near.size()) return false;
-                if (m_near[i].quest) tsl::changeTo<QuestGui>(m_near[i].index);
+                if (m_near[i].kind == Korok) {
+                    follow(0);
+                    guideToKorok(m_near[i].index);
+                } else if (m_near[i].kind == Quest) tsl::changeTo<QuestGui>(m_near[i].index);
                 else tsl::changeTo<ChestGui>(uint16_t(m_near[i].index), int(Settings::Anything));
                 return true;
             });
@@ -722,13 +787,18 @@ public:
             for (const chests::Hit &h : chests::nearest(g_model.table, g_model.open, g_model.pos, m_rows.size() + g_settings.skips.keys().size(), layer)) {
                 const chests::Chest &c = g_model.table.all[h.index];
                 if (g_settings.skips.has(c.guid)) continue;
-                m_near.push_back({false, h.index, h.dist, {c.x, c.y, c.z}, c.layer});
+                m_near.push_back({Chest, h.index, h.dist, {c.x, c.y, c.z}, c.layer});
             }
+            if (g_settings.koroks)
+                for (const koroks::Hit &h : koroks::nearest(g_model.korokTable, g_model.koroksLeft, g_model.pos, m_rows.size() + g_settings.skips.keys().size(), layer)) {
+                    const koroks::Korok &k = g_model.korokTable.all[h.index];
+                    if (!g_settings.skips.has(koroks::key(k))) m_near.push_back({Korok, h.index, h.dist, at(k), int(k.layer)});
+                }
             m_leads.find(g_model.questTable, g_model.questState, layer, g_settings.skips);
             for (size_t i = 0; i < m_leads.spots.size(); i++) { // each quest once, at its closest place
                 const quests::Place &p = *m_leads.spots[i].at;
-                const Near n{true, m_leads.quest[i], quests::distance(g_model.pos, p), at(p), p.layer};
-                if (m_near.empty() || !m_near.back().quest || m_near.back().index != n.index) m_near.push_back(n);
+                const Near n{Quest, m_leads.quest[i], quests::distance(g_model.pos, p), at(p), p.layer};
+                if (m_near.empty() || m_near.back().kind != Quest || m_near.back().index != n.index) m_near.push_back(n);
                 else if (n.dist < m_near.back().dist) m_near.back() = n;
             }
             std::stable_sort(m_near.begin(), m_near.end(), [](const Near &a, const Near &b) { return a.dist < b.dist; });
@@ -741,13 +811,14 @@ public:
                 continue;
             }
             const Near &n = m_near[i];
-            m_rows[i]->setText(n.quest ? std::string("Quest: ") + g_model.questName(n.index) : g_model.table.text(g_model.table.all[n.index].name));
+            m_rows[i]->setText(n.kind == Korok ? std::string(g_model.korokTable.name(n.index)) : n.kind == Quest ? std::string("Quest: ") + g_model.questName(n.index) : g_model.table.text(g_model.table.all[n.index].name));
             m_rows[i]->setValue(acrossText(n.at) + (layer < 0 ? std::string(" ") + LayerName[n.layer] : ""));
         }
     }
 
 private:
-    struct Near { bool quest; int index; float dist; chests::Vec3 at; int layer; };
+    enum Kind { Chest, Quest, Korok };
+    struct Near { Kind kind; int index; float dist; chests::Vec3 at; int layer; };
     std::vector<tsl::elm::ListItem *> m_rows;
     std::vector<Near> m_near;
     quests::Leads m_leads;
@@ -814,7 +885,7 @@ public:
         auto *go = new tsl::elm::ListItem(std::string("Follow the closest ") + Sections[m_kind].one);
         go->setClickListener([kind = m_kind](u64 keys) {
             if (!(keys & HidNpadButton_A)) return false;
-            g_model.guide.unpin();
+            g_model.unpin();
             follow(0, onlyKind(kind));
             tsl::changeTo<GpsGui>();
             return true;
@@ -857,13 +928,74 @@ private:
     Every m_every;
 };
 
+class KoroksGui : public tsl::Gui {
+public:
+    tsl::elm::Element *createUI() override {
+        auto *frame = new tsl::elm::OverlayFrame("Link Notes", "Koroks");
+        auto *list = new tsl::elm::List();
+        list->addItem(m_count = new tsl::elm::CategoryHeader("Koroks"));
+        auto *go = new tsl::elm::ListItem("Follow the closest korok");
+        go->setClickListener([](u64 keys) {
+            if (!(keys & HidNpadButton_A)) return false;
+            g_model.unpin();
+            follow(0, Settings::Koroks);
+            startGps();
+            return true;
+        });
+        list->addItem(go);
+        m_skip = std::make_unique<SkipRow>(list);
+        for (size_t i = 0; i < Rows; i++) {
+            m_rows[i] = new tsl::elm::ListItem("-");
+            m_rows[i]->setClickListener([this, i](u64 keys) {
+                if (!(keys & HidNpadButton_A) || i >= m_hits.size()) return false;
+                follow(0, Settings::Koroks);
+                guideToKorok(m_hits[i].index);
+                return true;
+            });
+            list->addItem(m_rows[i]);
+        }
+        refresh();
+        frame->setContent(list);
+        return frame;
+    }
+
+    void update() override {
+        g_model.poll();
+        if (m_every.due()) refresh();
+    }
+
+private:
+    void refresh() {
+        const koroks::Table &t = g_model.korokTable;
+        const int layer = layerFilter();
+        m_skip->refresh();
+        m_hits.clear();
+        if (g_model.havePos()) m_hits = koroks::nearest(t, g_model.koroksLeft, g_model.pos, Rows, layer);
+        for (size_t i = 0; i < Rows; i++) {
+            const koroks::Korok *k = i < m_hits.size() ? &t.all[m_hits[i].index] : nullptr;
+            m_rows[i]->setText(k ? t.name(m_hits[i].index) : "-");
+            m_rows[i]->setValue(k ? acrossText(at(*k)) + "  " + heightText(at(*k)) + (layer < 0 ? std::string(" ") + LayerName[k->layer] : "") : "");
+        }
+        if (!g_model.haveState) return m_count->setText("Koroks");
+        const size_t all = g_model.koroksLeft.size();
+        const size_t here = std::count_if(g_model.koroksLeft.begin(), g_model.koroksLeft.end(), [&](uint16_t i) { return layer < 0 || int(t.all[i].layer) == layer; });
+        m_count->setText(std::to_string(here) + " left" + (here == all ? "" : std::string(" ") + LayerPhrase[layer] + ", " + std::to_string(all) + " in all"));
+    }
+
+    tsl::elm::CategoryHeader *m_count = nullptr;
+    tsl::elm::ListItem *m_rows[Rows] = {};
+    std::vector<koroks::Hit> m_hits;
+    std::unique_ptr<SkipRow> m_skip;
+    Every m_every;
+};
+
 class MainGui : public tsl::Gui {
 public:
     tsl::elm::Element *createUI() override {
         auto *frame = new tsl::elm::OverlayFrame("Link Notes", APP_VERSION);
         auto *list = new tsl::elm::List();
         list->addItem(m_status = new tsl::elm::CategoryHeader(g_model.status()));
-        list->addItem(m_gps = link("Start GPS", [] { g_model.guide.unpin(); tsl::changeTo<GpsGui>(); }));
+        list->addItem(m_gps = link("Start GPS", [] { g_model.unpin(); tsl::changeTo<GpsGui>(); }));
         m_skip = std::make_unique<SkipRow>(list);
         list->addItem(m_back = link("Bring back skipped", [this] {
             g_settings.skips.clear();
@@ -873,6 +1005,7 @@ public:
         list->addItem(m_stop = link("-", [this] { follow(0); showGoal(); }));
         list->addItem(new tsl::elm::CategoryHeader("Find"));
         list->addItem(m_quests = link("Quests", [] { tsl::changeTo<QuestsGui>(); }));
+        list->addItem(m_koroks = link("Koroks", [] { tsl::changeTo<KoroksGui>(); }));
         for (int k : {1, 2, 3, 4, 5, 0}) // all chests last
             list->addItem(m_sections[k] = link(Sections[k].title, [k] { tsl::changeTo<SectionGui>(k); }));
         list->addItem(new tsl::elm::CategoryHeader("Closest to you"));
@@ -895,6 +1028,7 @@ public:
             })) + " under way");
         }
         for (int k = 0; g_model.haveState && k < chests::KindCount; k++) m_sections[k]->setValue(std::to_string(g_model.openOf[k].size()) + " left");
+        if (g_model.haveState) m_koroks->setValue(std::to_string(g_model.koroksLeft.size()) + " left");
         m_rows->refresh();
     }
 
@@ -904,10 +1038,11 @@ private:
         m_back->setValue(std::to_string(g_settings.skips.keys().size()));
         const int quest = followedQuest();
         const bool any = g_settings.only == Settings::Anything;
+        const bool koroks = g_settings.only == Settings::Koroks;
         const auto &section = Sections[g_settings.chestKind()];
-        m_gps->setValue(quest >= 0 ? "to the quest" : any ? "to whatever is closest" : std::string("to the closest ") + section.one);
+        m_gps->setValue(quest >= 0 ? "to the quest" : any ? "to whatever is closest" : std::string("to the closest ") + (koroks ? "korok" : section.one));
         m_stop->setText(quest >= 0 ? std::string("Stop: ") + g_model.questName(quest)
-                        : any ? "Nothing special followed" : std::string("Stop: only ") + section.many);
+                        : any ? "Nothing special followed" : std::string("Stop: only ") + (koroks ? "koroks" : section.many));
     }
 
     template <typename F>
@@ -922,7 +1057,7 @@ private:
     }
 
     tsl::elm::CategoryHeader *m_status = nullptr;
-    tsl::elm::ListItem *m_gps = nullptr, *m_stop = nullptr, *m_back = nullptr, *m_quests = nullptr, *m_sections[chests::KindCount] = {};
+    tsl::elm::ListItem *m_gps = nullptr, *m_stop = nullptr, *m_back = nullptr, *m_quests = nullptr, *m_koroks = nullptr, *m_sections[chests::KindCount] = {};
     std::unique_ptr<NearRows> m_rows;
     std::unique_ptr<SkipRow> m_skip;
     Every m_every;

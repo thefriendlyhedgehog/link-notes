@@ -14,6 +14,7 @@
 #include "common/types.h"
 #include "mod_flags.h" /* generated, see Makefile */
 #include "quest_flags.h"
+#include "korok_flags.h"
 #include "overlay_link.h"
 
 typedef int s32;
@@ -214,6 +215,7 @@ static u32 g_state_pending;       /* overlay state file is older than the save *
 static u32 g_state_checked;
 static LnStateHeader g_state;
 static u32 g_quest_values[LN_MAX_WATCH]; /* as in the last save, for the state file */
+static u32 g_korok_found[LN_MAX_KOROKS / 32u];
 static u64 g_last_sync_scan_tick;
 static u32 g_commit_hooked;       /* the game tells when a save is finished */
 static volatile u32 g_spool_again; /* newly paired: send the last save once more */
@@ -1137,13 +1139,20 @@ static int find_flag(const u32 *flags, u32 n, u32 flag) {
     return lo < n && flags[lo] == flag ? (int)lo : -1;
 }
 
-/* Copy what the overlay needs from the active save: mod flags, quests, saved position, opened GUIDs.
+#define LN_KOROK_CLEAR 1654019904u /* "Clear": the korok reached its friend */
+static void set_korok(u32 *found, u32 i) { found[i / 32u] |= 1u << (i % 32u); }
+
+/* Copy what the overlay needs from the active save: mod flags, quests, koroks, saved position, opened GUIDs.
  * Uses g_io_buf, so g_sync_busy must be held. */
 static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
     _Static_assert(ARRAY_LEN(k_quest_flags) <= LN_MAX_QUESTS, "too many quests");
     _Static_assert(ARRAY_LEN(k_quest_flags) + ARRAY_LEN(k_quest_switches) <= LN_MAX_WATCH, "too many quest flags");
     kh_memset(&g_state, 0, sizeof(g_state));
+    _Static_assert(ARRAY_LEN(k_korok_hidden) + ARRAY_LEN(k_korok_friends) <= LN_MAX_KOROKS, "too many koroks");
     kh_memset(g_quest_values, 0, sizeof(g_quest_values));
+    kh_memset(g_korok_found, 0, sizeof(g_korok_found));
+    g_state.korok_table_id = LN_KOROK_TABLE_ID;
+    g_state.korok_count = ARRAY_LEN(k_korok_hidden) + ARRAY_LEN(k_korok_friends);
     g_state.quest_table_id = LN_QUEST_TABLE_ID;
     g_state.quest_count = ARRAY_LEN(k_quest_flags) + ARRAY_LEN(k_quest_switches);
     g_state.version = LN_STATE_VERSION;
@@ -1167,6 +1176,11 @@ static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
             int q = find_flag(k_quest_flags, ARRAY_LEN(k_quest_flags), u[i]);
             if (q < 0 && (q = find_flag(k_quest_switches, ARRAY_LEN(k_quest_switches), u[i])) >= 0) q += (int)ARRAY_LEN(k_quest_flags);
             if (q >= 0) g_quest_values[q] = u[i + 1u];
+            if ((q = find_flag(k_korok_hidden, ARRAY_LEN(k_korok_hidden), u[i])) >= 0) {
+                if (u[i + 1u]) set_korok(g_korok_found, (u32)q);
+            } else if ((q = find_flag(k_korok_friends, ARRAY_LEN(k_korok_friends), u[i])) >= 0) {
+                if (u[i + 1u] == LN_KOROK_CLEAR) set_korok(g_korok_found, ARRAY_LEN(k_korok_hidden) + (u32)q);
+            }
             for (u32 f = 0; f < ARRAY_LEN(k_need_flags); f++) {
                 if (u[i] == k_need_flags[f]) g_state.progress[f] = (LnProgress){u[i], u[i + 1u]};
             }
@@ -1207,6 +1221,9 @@ static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
     const u32 bytes = g_state.quest_count * 4u;
     if (kh_sd_write_file(out, sizeof(g_state) + g_state.guid_count * 8ull, g_quest_values, bytes)) return 0;
     sum = ln_fnv(sum, g_quest_values, bytes);
+    const u32 korok_bytes = (g_state.korok_count + 31u) / 32u * 4u;
+    if (kh_sd_write_file(out, sizeof(g_state) + g_state.guid_count * 8ull + bytes, g_korok_found, korok_bytes)) return 0;
+    sum = ln_fnv(sum, g_korok_found, korok_bytes);
 
     g_state.magic = LN_STATE_MAGIC;
     g_state.checksum = ln_fnv(sum, &g_state, sizeof(g_state));
@@ -1253,6 +1270,7 @@ static int overlay_state_is_current(void) {
     svc_close_handle(fh);
     return ok && g_state.magic == LN_STATE_MAGIC && g_state.version == LN_STATE_VERSION
         && g_state.quest_table_id == LN_QUEST_TABLE_ID
+        && g_state.korok_table_id == LN_KOROK_TABLE_ID
         && g_state.slot < 2u && g_state.file < 6u && g_state.playtime
         && g_seen_playtime[g_state.slot][g_state.file] == g_state.playtime;
 }
@@ -1581,7 +1599,49 @@ static void send_to_overlay(const void *pkt, u32 size) {
     spin_unlock(&g_udp_lock);
 }
 
-/* Opened chests and quest progress straight from the running game, once a second. */
+/* Both are sent when something moved, and every third time for an overlay that was just opened.
+ * They return how many flags the game has. */
+static u32 send_live_quests(u64 mgr) {
+    static LnQuestPacket now, sent;
+    static u32 waited;
+    const u32 n = ARRAY_LEN(k_quest_flags), all = n + ARRAY_LEN(k_quest_switches);
+    const u32 known = ln_read_flags(mgr, 0, k_quest_flags, n, now.value, 0);
+    if (!known) return 0;
+    ln_read_flags(mgr, 1, k_quest_switches, all - n, now.value + n, LN_UNKNOWN);
+    int moved = ++waited >= 3u;
+    for (u32 i = 0; i < all; i++) moved |= now.value[i] != sent.value[i];
+    if (!moved) return known;
+    now.magic = LN_QUEST_MAGIC;
+    now.table_id = LN_QUEST_TABLE_ID;
+    now.count = all;
+    kh_memcpy(&sent, &now, sizeof(sent));
+    waited = 0;
+    send_to_overlay(&now, 12u + all * 4u);
+    return known;
+}
+
+static u32 send_live_koroks(u64 mgr) {
+    static LnKorokPacket now, sent;
+    static u32 value[LN_MAX_KOROKS], waited;
+    const u32 n = ARRAY_LEN(k_korok_hidden), friends = ARRAY_LEN(k_korok_friends);
+    const u32 known = ln_read_flags(mgr, 1, k_korok_hidden, n, value, 0);
+    /* All or nothing: a korok that can't be read must not come back as not found. */
+    if (known != n || ln_read_flags(mgr, 0, k_korok_friends, friends, value + n, 0) != friends) return known;
+    kh_memset(now.found, 0, sizeof(now.found));
+    for (u32 i = 0; i < n + friends; i++)
+        if (i < n ? value[i] : value[i] == LN_KOROK_CLEAR) set_korok(now.found, i);
+    int moved = ++waited >= 3u;
+    for (u32 i = 0; i < ARRAY_LEN(now.found); i++) moved |= now.found[i] != sent.found[i];
+    if (!moved) return known + friends;
+    now.magic = LN_KOROK_MAGIC;
+    now.table_id = LN_KOROK_TABLE_ID;
+    kh_memcpy(&sent, &now, sizeof(sent));
+    waited = 0;
+    send_to_overlay(&now, sizeof(now));
+    return known + friends;
+}
+
+/* Opened chests, quests and koroks straight from the running game, once a second. */
 static void send_live_flags(u64 now) {
     static u64 last;
     static volatile u32 busy;
@@ -1597,31 +1657,19 @@ static void send_live_flags(u64 now) {
         for (u32 i = 0; i < ARRAY_LEN(k_need_flags); i++) pkt.progress[i] = ln_read_progress(mgr, k_need_flags[i]);
         send_to_overlay(&pkt, sizeof(pkt));
     }
-    static LnQuestPacket quests, sent;
-    static u32 waited;
-    const u32 known = mgr ? ln_read_quests(mgr, k_quest_flags, ARRAY_LEN(k_quest_flags), quests.value) : 0;
-    if (known) {
-        int moved = ++waited >= 3u; /* an overlay that was just opened needs them too */
-        for (u32 i = 0; i < ARRAY_LEN(k_quest_flags); i++) moved |= quests.value[i] != sent.value[i];
-        if (moved) {
-            quests.magic = LN_QUEST_MAGIC;
-            quests.table_id = LN_QUEST_TABLE_ID;
-            quests.count = ARRAY_LEN(k_quest_flags);
-            kh_memcpy(&sent, &quests, sizeof(sent));
-            waited = 0;
-            send_to_overlay(&quests, 12u + quests.count * 4u);
-        }
-    }
+    const u32 koroks = mgr ? send_live_koroks(mgr) : 0;
+    const u32 known = mgr ? send_live_quests(mgr) : 0;
     u32 opened = 0; /* counted by hand: __builtin_popcount would call libgcc, which is not linked */
     for (u32 i = 0; i < ARRAY_LEN(k_chest_guids); i++) opened += (pkt.opened[i / 32u] >> (i % 32u)) & 1u;
     static u32 logged = ~0u;
-    const u32 seen = mgr ? (found << 16 | opened) ^ known << 8 : 0;
+    const u32 seen = mgr ? (found << 16 | opened) ^ known << 8 ^ koroks << 4 : 0;
     if (seen != logged) {
         logged = seen;
         log_x("porter: live flags known game=", mgr != 0);
         log_x(" chests=", found);
         log_x(" opened=", opened);
         log_x(" quests=", known);
+        log_x(" koroks=", koroks);
         for (u32 i = 0; i < ARRAY_LEN(k_need_flags); i++) log_x(" quest=", pkt.progress[i]);
         log_s("\n");
         flush_log();

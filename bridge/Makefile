@@ -25,6 +25,9 @@ build/mod_flags.h: ../server/data/mods.json ../overlay/tools/build_chests.py
 build/quest_flags.h: ../server/data/quests.json ../overlay/tools/build_quests.py
 	$(PYTHON) ../overlay/tools/build_quests.py --flags-h $@
 
+build/korok_flags.h: ../server/data/items.json ../overlay/tools/build_koroks.py
+	$(PYTHON) ../overlay/tools/build_koroks.py --flags-h $@
+
 define BUILD_VARIANT
 build/$(1)/start.o: start.S
 	@mkdir -p $$(dir $$@)
@@ -34,7 +37,7 @@ build/$(1)/aarch64_svc.o: $(COMMON_S)
 	@mkdir -p $$(dir $$@)
 	$(AARCH64_CC) $(A64_ASFLAGS) $(2) -c $$< -o $$@
 
-build/$(1)/bridge.o: bridge.c overlay_link.h live_flags.h build/mod_flags.h build/quest_flags.h
+build/$(1)/bridge.o: bridge.c overlay_link.h live_flags.h build/mod_flags.h build/quest_flags.h build/korok_flags.h
 	@mkdir -p $$(dir $$@)
 	$(AARCH64_CC) $(A64_CFLAGS) $(2) -Ibuild -c $$< -o $$@
 

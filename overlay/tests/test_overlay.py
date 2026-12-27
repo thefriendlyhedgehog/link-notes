@@ -25,6 +25,7 @@ REPO = HERE.parents[1]
 sys.path[:0] = [str(REPO / "server"), str(REPO / "server" / "tests"), str(HERE.parent / "tools")]
 
 import build_chests  # noqa: E402
+import build_koroks  # noqa: E402
 import build_quests  # noqa: E402
 import save_parser as sp  # noqa: E402
 from test_parser import build_synthetic_save  # noqa: E402
@@ -45,6 +46,8 @@ def compile_tools(tmp: Path) -> None:
     quests, guide = build_quests.load()
     (tmp / "quests.bin").write_bytes(build_quests.pack(quests, guide))
     (tmp / "quest_flags.h").write_text(build_quests.flags_header(quests))
+    (tmp / "koroks.bin").write_bytes(build_koroks.pack(*build_koroks.load()))
+    (tmp / "korok_flags.h").write_text(build_koroks.flags_header(*build_koroks.load()))
     src = (REPO / "bridge" / "bridge.c").read_text()
     (tmp / "save_scan.inc").write_text(src.split("/* [save-scan] */")[1].split("/* [/save-scan] */")[0])
     inc = [f"-I{tmp}", f"-I{REPO / 'bridge'}", f"-I{HERE.parent / 'source'}"]
@@ -94,20 +97,27 @@ def expected(raw: bytes, mods: list[dict], chests: list[dict], at, layer=None) -
 def check_quests(tmp: Path, raw: bytes, live: bool) -> dict[str, int]:
     """The overlay must say the same about every quest as the app does."""
     quests, guide = build_quests.load()
-    out = subprocess.run([tmp / "dumpq", tmp / "chests.bin", tmp / "state.bin", tmp / "quests.bin", *(["live"] if live else [])],
+    out = subprocess.run([tmp / "dumpq", tmp / "chests.bin", tmp / "state.bin", tmp / "quests.bin", tmp / "koroks.bin", *(["live"] if live else [])],
                          check=True, capture_output=True, text=True).stdout
+    koroks = []
     got, count = [], {"absent": 0, "waiting": 0, "ready": 0, "started": 0, "done": 0}
     for line in out.splitlines():
         kind, *r = line.split("\t")
         if kind == "Q":
             got.append({"name": r[0], "status": r[1], "mod": r[2], "who": r[3], "step": int(r[4]), "of": int(r[5]), "help": r[6], "at": [], "parts": []})
             count[r[1]] += 1
+        elif kind == "K":
+            koroks.append((*map(float, r[:3]), int(r[3]), r[4]))
         elif kind == "P":
             got[-1]["at"].append((*map(float, r[:3]), int(r[3]), r[4], r[5]))
         else:
             got[-1]["parts"].append((r[0], r[1] == "1"))
     table, off = sp.read_table(raw)
     status, _ = sp.evaluate_mods(sp.load_mods(build_chests.DATA / "mods.json"), table, sp.read_guids(raw, off))
+    hidden, friends = build_koroks.load()
+    left = [i for i in hidden + friends if not sp._eval_item(i, table, set())[0]]
+    assert koroks == [(round(i["x"], 2), round(i["y"], 2), round(i["z"], 2), build_chests.LAYERS[i["layer"]], i["name"]) for i in left]
+    count["koroks left"] = len(left)
     log = sp.quest_log(quests, table, status)
     want = {q["id"]: q for q in log["started"] + log["ready"]}
     assert len(got) == len(quests) and log["total"] == len(quests) - count["absent"]
@@ -172,7 +182,7 @@ def check_all(tmp: Path, jobs: list[tuple]) -> None:
     def one(i: int, job: tuple) -> None:
         own = tmp / f"job{i}"
         own.mkdir()
-        for name in ("chests.bin", "quests.bin", "writer", "dump", "dumpq"):
+        for name in ("chests.bin", "quests.bin", "koroks.bin", "writer", "dump", "dumpq"):
             (own / name).symlink_to(tmp / name)
         check(own, *job)
 
@@ -204,13 +214,16 @@ def main() -> None:
             steps = [(q["flag"], rng.choice([sp.QUEST_NOT_READY, sp.QUEST_READY, sp.QUEST_COMPLETE, 5, *q["order"] * 2])) for q in quests if rng.random() < 0.9]
             switches = [(f, rng.randrange(2)) for f in build_quests.watched(quests)[1]]
             taken = {f for f, _ in steps + switches}
+            hidden, friends = build_koroks.load()
+            switches += [(k["hash"], rng.choice([0, 0, 1])) for k in hidden]
+            switches += [(k["hash"], rng.choice([sp.STATUS_CLEAR, sp.STATUS_OPEN, 0])) for k in friends]
             jobs.append((build_synthetic_save([x for x in base + flags if x[0] not in taken] + steps + switches, [], (1.0, 2.0, 3.0)), (0, 1), f"quests {i}"))
         many = list(range(1, 5001))  # GUID list spans several read blocks
         filler = [(0x10000000 + i, 0) for i in range(6000)]
         check(tmp, build_synthetic_save(filler + base + flags, many, (-5.0, -400.0, 9.0)), (1, 2), "long tables")
 
         whole = (tmp / "state.bin").read_bytes()
-        for bad in (whole[:-8], whole[:100], b"", b"\0" * 376 + whole[376:], whole[:400] + b"\1" + whole[401:]):
+        for bad in (whole[:-8], whole[:100], b"", b"\0" * 384 + whole[384:], whole[:400] + b"\1" + whole[401:]):
             (tmp / "state.bin").write_bytes(bad)
             rc = subprocess.run([tmp / "dump", tmp / "chests.bin", tmp / "state.bin"], capture_output=True).returncode
             assert rc == 3, "a damaged state file was accepted"

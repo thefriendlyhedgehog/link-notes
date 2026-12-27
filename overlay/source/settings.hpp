@@ -21,15 +21,16 @@ struct Settings {
     static constexpr int ColorCount = sizeof(Colors) / sizeof(Colors[0]);
 
     bool onlyLayer = true;  // leave out chests on other layers
+    bool koroks = true;     // koroks count for "closest" too, not only in their own section
     bool turnArrow = true;  // arrow is relative to where Link looks, else north is up
     int corner = TopRight;
     int style = arrow::Link;
     int color = 0;
     uint32_t goal = 0;      // flag of the quest the GPS follows, 0 = none
-    enum Follow { Anything = 0, AllChests = chests::KindCount, FollowCount }; // in between: one section, see chests::Kind
+    enum Follow { Anything = 0, AllChests = chests::KindCount, Koroks, FollowCount }; // in between: one section, see chests::Kind
     int only = Anything;    // what the GPS leads to when it follows no quest
 
-    int chestKind() const { return only == AllChests ? int(chests::All) : only; }
+    int chestKind() const { return only >= AllChests ? int(chests::All) : only; }
 
     tsl::Color arrowColor() const {
         const Color &c = Colors[color ? color : 1 + style]; // gold, green and blue are in the order of the styles
@@ -38,6 +39,7 @@ struct Settings {
 
     void load() {
         onlyLayer = get("only_layer") != "0";
+        koroks = get("koroks") != "0";
         turnArrow = get("turn_arrow") != "0";
         corner = number("corner", CornerCount);
         style = number("arrow_style", arrow::StyleCount);
@@ -47,6 +49,7 @@ struct Settings {
     }
     void save() const {
         set("only_layer", onlyLayer ? "1" : "0");
+        set("koroks", koroks ? "1" : "0");
         set("turn_arrow", turnArrow ? "1" : "0");
         set("corner", std::to_string(corner));
         set("arrow_style", std::to_string(style));

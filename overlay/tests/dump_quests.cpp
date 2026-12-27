@@ -1,10 +1,11 @@
-// Prints how far every quest is and where it leads. argv: chests.bin state.bin quests.bin [live]
-// With `live`, the values come from a bridge report instead: the state file only gives the on/off flags.
+// Prints how far every quest is and where it leads. argv: chests.bin state.bin quests.bin koroks.bin [live]
+// With `live`, the values come from bridge reports instead of the state file.
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include "koroks.hpp"
 #include "quests.hpp"
 
 static std::vector<uint8_t> slurp(const char *p) {
@@ -26,7 +27,7 @@ static void guide(const quests::Table &t) {
 
     quests::Closest c;
     constexpr float none = quests::Closest::Nowhere;
-    assert(c.pick({none, none}) == -1 && c.pick({100, 90}) == 1);
+    assert(c.pick({none, none, none}) == -1 && c.pick({100, 90}) == 1);
     assert(c.pick({80, 90}) == 1 && c.pick({70, 90}) == 0); // barely closer: stay; clearly closer: switch
     assert(c.pick({none, 500}) == 1 && c.pick({none, none}) == -1 && c.pick({5, none}) == 0);
 
@@ -45,18 +46,56 @@ int main(int argc, char **argv) {
     assert(ct.load(cb.data(), cb.size()) && t.load(qb.data(), qb.size()) && !t.load(qb.data(), qb.size() - 1));
     assert(t.load(qb.data(), qb.size()) && cs.load(sb.data(), sb.size()) && s.load(t, cs));
     guide(t);
-    if (argc > 4) {
+    koroks::Table kt;
+    koroks::State ks;
+    const auto kb = slurp(argv[4]);
+    assert(!kt.load(kb.data(), kb.size() - 1) && kt.load(kb.data(), kb.size()) && ks.load(kt, cs));
+    if (argc > 5) {
         LnQuestPacket p{};
-        p.magic = LN_QUEST_MAGIC, p.table_id = t.id, p.count = t.progress;
+        p.magic = LN_QUEST_MAGIC, p.table_id = t.id, p.count = uint32_t(t.flags.size());
         const size_t size = 12 + p.count * 4u;
-        std::copy_n(s.value.begin(), t.progress, p.value);
+        std::copy(s.value.begin(), s.value.end(), p.value);
         assert(!s.apply(t, p, size)); // nothing new
-        std::fill_n(s.value.begin(), t.progress, 1u);
+        const uint32_t last = p.value[p.count - 1];
+        p.value[p.count - 1] = LN_UNKNOWN; // could not be read: stays
+        assert(!s.apply(t, p, size) && s.value.back() == last);
+        p.value[p.count - 1] = last;
+        std::fill(s.value.begin(), s.value.end(), 3u);
         assert(!s.apply(t, p, size - 4) && !s.apply(t, p, 8));
         p.table_id++;
         assert(!s.apply(t, p, size));
         p.table_id--;
         assert(s.apply(t, p, size));
+
+        LnKorokPacket k{};
+        k.magic = LN_KOROK_MAGIC, k.table_id = kt.id;
+        bool changed;
+        const std::vector<uint32_t> want = ks.found;
+        std::copy(want.begin(), want.end(), k.found);
+        assert(!ks.apply(kt, k, changed) && !changed);
+        const auto left = ks.left(kt);
+        if (!left.empty()) { // one more was found, then the older save is loaded again
+            k.found[left[0] / 32] |= 1u << (left[0] % 32);
+            assert(ks.apply(kt, k, changed) == 1 && changed && ks.isFound(left[0]) && ks.left(kt).size() == left.size() - 1);
+        }
+        std::copy(want.begin(), want.end(), k.found);
+        k.table_id++;
+        assert(!ks.apply(kt, k, changed) && !changed);
+        k.table_id--;
+        assert(!ks.apply(kt, k, changed) && changed == !left.empty() && ks.found == want);
+    }
+    {
+        const auto left = ks.left(kt);
+        const chests::Vec3 link{100, 100, 100};
+        const auto near = koroks::nearest(kt, left, link, 5, -1);
+        koroks::Guide g;
+        assert(near.empty() ? g.pick(kt, left, link, -1) == -1 : g.pick(kt, left, link, -1) == near[0].index);
+        if (left.size() > 9) {
+            const int far = koroks::nearest(kt, left, link, 9, -1)[8].index;
+            g.pin(far);
+            assert(g.pick(kt, left, link, -1) == far && g.pick(kt, {left[0]}, link, -1) == left[0] && !g.pinned());
+        }
+        for (uint16_t i : left) printf("K\t%.2f\t%.2f\t%.2f\t%u\t%s\n", kt.all[i].x, kt.all[i].y, kt.all[i].z, kt.all[i].layer, kt.name(i));
     }
     // Leads: every place of every quest under way, once.
     quests::Leads leads, layers[3];

@@ -107,12 +107,17 @@ struct State {
         value = s.quests;
         return true;
     }
-    // Returns true when a quest moved. On/off flags stay as they were in the last save.
+    // Returns true when something moved. Flags the bridge could not read stay as they were in the last save.
     bool apply(const Table &t, const LnQuestPacket &p, size_t size) {
-        if (size < 12 || p.magic != LN_QUEST_MAGIC || p.table_id != t.id || p.count != t.progress || size != 12 + p.count * 4u) return false;
-        if (value.size() != t.flags.size() || std::equal(p.value, p.value + p.count, value.begin())) return false;
-        std::copy(p.value, p.value + p.count, value.begin());
-        return true;
+        if (size < 12 || p.magic != LN_QUEST_MAGIC || p.table_id != t.id || p.count != t.flags.size() || size != 12 + p.count * 4u) return false;
+        if (value.size() != t.flags.size()) return false;
+        bool moved = false;
+        for (size_t i = 0; i < value.size(); i++) {
+            if (p.value[i] == LN_UNKNOWN || p.value[i] == value[i]) continue;
+            value[i] = p.value[i];
+            moved = true;
+        }
+        return moved;
     }
 
     uint32_t now(const Quest &q) const { return q.flag < value.size() ? value[q.flag] : 0; }
