@@ -187,7 +187,7 @@
   function questPlaces(q) {
     const places = q.at.map((t, i) => ({
       ...t, y: t.y || undefined, quest: q.id, id: `quest:${q.id}:${i}`, title: q.name, tag: QUEST_KINDS[q.kind],
-      body: [q.mod ? `From ${q.mod}.` : "", q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
+      body: [q.mod ? `From ${q.mod}.` : "", t.name ? `${t.name} still needs a visit. ${t.when}.` : q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
     }));
     return hasPosition() ? places.sort((a, b) => distance2D(state.player, a) - distance2D(state.player, b)) : places;
   }
@@ -207,7 +207,7 @@
     if (!places.length) return "No fixed place for this step";
     const p = places[0], near = placeName(p);
     return [
-      places.length > 1 ? `${places.length} places` : "",
+      p.name ? `${places.length} left, next ${p.name}` : places.length > 1 ? `${places.length} places` : "",
       p.layer.toUpperCase(),
       hasPosition() ? `${Math.round(distance2D(state.player, p))} m ${cardinalDir(bearingDeg(state.player, p))}` : `X:${p.x.toFixed(0)} Z:${p.z.toFixed(0)}`,
       near ? `near ${near}` : "",
@@ -266,6 +266,16 @@
       const buttons = add("quest-buttons", "", now);
       if (places.length) buttons.appendChild(smallButton("Map", () => showSpot(questPlaces(q)[0])));
       buttons.appendChild(followButton({ type: "quest", id: q.id }));
+      // Closest first, then the ones already visited.
+      for (const p of places.filter((x) => x.name)) {
+        const el = add("quest-person", "", now);
+        const who = add("check-info", "", el);
+        add("quest-text", p.name, who);
+        add("check-meta", [p.when, hasPosition() ? `${Math.round(distance2D(state.player, p))} m ${cardinalDir(bearingDeg(state.player, p))}` : ""].filter(Boolean).join(" • "), who);
+        el.appendChild(smallButton("Map", () => showSpot(p)));
+      }
+      const visited = (q.people || []).filter((x) => x.done).map((x) => x.name);
+      if (visited.length) add("quest-visited", `Already visited: ${visited.join(", ")}`, now);
       const later = at < 0 ? [] : steps.slice(at + 1);
       if (later.length && !state.questAhead) {
         page.appendChild(smallButton(`Show ${later.length} later step${later.length > 1 ? "s" : ""} (spoilers)`, () => {
@@ -457,7 +467,7 @@
     renderGoal(now);
   }
 
-  const spotName = (spot) => (spot.cat ? itemDisplayName(spot) : spot.title);
+  const spotName = (spot) => (spot.cat ? itemDisplayName(spot) : spot.name || spot.title);
 
   function saveGoal(goal) {
     state.goal = goal;
@@ -503,7 +513,7 @@
     const lines = [];
     if (stop) {
       const near = stop.quest ? placeName(stop) : "";
-      lines.push(near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
+      lines.push(stop.name && stop.quest ? `Next stop: ${stop.name}. ${stop.when}` : near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
       lines.push([
         hasPosition() ? `${Math.round(distance2D(state.player, stop))} m ${cardinalDir(bearingDeg(state.player, stop))}` : "",
         { sky: "in the Sky", surface: "on the Surface", depths: "in the Depths" }[stop.layer],
@@ -1457,7 +1467,7 @@
         if (Math.abs(dy) >= 15) elevTag = dy > 0 ? ` • ▲+${dy}m` : ` • ▼${dy}m`;
       }
       $("nav-hud").classList.remove("hidden");
-      $("nav-hud-name").textContent = t.cat ? itemDisplayName(t) : t.title;
+      $("nav-hud-name").textContent = spotName(t);
       const known = hasPosition();
       $("nav-hud-meta").textContent = known ? `${dist} m ${cardinalDir(deg)}${elevTag} • ${t.layer.toUpperCase()}`
         : `Waiting for Link's position • ${t.layer.toUpperCase()}`;

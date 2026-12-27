@@ -416,6 +416,13 @@ def quest_log(
             {k: t[k] for k in ("x", "y", "z", "layer")}
             for t in q["steps"].get(str(now), []) if not ("off" in t and _holds(t["off"], table))
         ]
+        # Someone to visit one by one: who still needs it is where the quest leads.
+        people = q.get("people")
+        if people and not entry["done"] and 0 < entry["step"] <= people["steps"]:
+            entry["people"] = [{"name": p["name"], "when": p["when"], "done": bool(table.get(p["flag"]))} for p in people["who"]]
+            left = [p for p in people["who"] if not table.get(p["flag"])]
+            if left:
+                entry["at"] = [{k: p[k] for k in ("x", "y", "z", "layer", "name", "when")} for p in left]
         started.append(entry)
     return {"total": total, "started": started}
 

@@ -223,6 +223,17 @@ def test_quest_log() -> None:
     for q, lines in guide.items():
         assert len(lines) == len(by[q]["order"]) and all(x.strip() for x in lines), q
 
+    # Eight villagers to visit: it leads to the ones who did not get anything yet.
+    vote = by["Hateno_VillageMayorElection"]
+    who = vote["people"]["who"]
+    assert len(who) == vote["people"]["steps"] == 8 < len(vote["order"])
+    def visit(step, given):
+        raw = build_synthetic_save([(vote["flag"], h(step))] + [(p["flag"], 1) for p in given], [])
+        return save_parser.parse_save_bytes(raw, items, None, quests)["quests"]["started"][0]
+    got_some = visit("Step07", who[2:])
+    assert [t["name"] for t in got_some["at"]] == [p["name"] for p in who[:2]] and sum(p["done"] for p in got_some["people"]) == 6
+    assert "people" not in visit("Step09", who) and "name" not in visit("Step09", who)["at"][0]
+
     # The regional quest leads to the regions that are not done yet.
     four = lambda **more: [t["x"] for t in log(SurveyOfFourVillages="2ndSageClear", **more)[1]["SurveyOfFourVillages"]["at"]]
     everywhere = four()

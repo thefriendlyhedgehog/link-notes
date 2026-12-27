@@ -371,6 +371,27 @@ public final class SaveParser {
             for (int j = 0; j < order.length() && step == 0; j++) if ((int) order.getLong(j) == now) step = j + 1;
             entry.put("of", order.length());
             entry.put("step", step);
+            // Someone to visit one by one: who still needs it is where the quest leads.
+            JSONObject people = q.optJSONObject("people");
+            if (people != null && !done && step > 0 && step <= people.getInt("steps")) {
+                JSONArray who = people.getJSONArray("who"), list = new JSONArray(), left = new JSONArray();
+                for (int j = 0; j < who.length(); j++) {
+                    JSONObject p = who.getJSONObject(j);
+                    Integer on = table.get((int) p.getLong("flag"));
+                    boolean had = on != null && on != 0;
+                    JSONObject one = new JSONObject();
+                    one.put("name", p.getString("name"));
+                    one.put("when", p.getString("when"));
+                    one.put("done", had);
+                    list.put(one);
+                    if (had) continue;
+                    JSONObject place = new JSONObject();
+                    for (String k : new String[] {"x", "y", "z", "layer", "name", "when"}) place.put(k, p.get(k));
+                    left.put(place);
+                }
+                entry.put("people", list);
+                if (left.length() > 0) at = left;
+            }
             entry.put("at", at);
             started.put(entry);
         }
