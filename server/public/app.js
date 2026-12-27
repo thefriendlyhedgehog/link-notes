@@ -99,6 +99,8 @@
     activeCats: loadActiveCats(),
     selectedItem: null,
     selectedNote: null,
+    goal: loadGoal(), // what the player follows, see "Following a goal"
+    goalStop: null,
     navTarget: null,
     navArrived: false,
     lastNavBucket: null,
@@ -220,6 +222,18 @@
     const kind = $("quest-kind").value;
     const wantDone = $("quest-status").value === "done";
     const shown = all.filter((q) => q.done === wantDone && (kind === "all" || q.kind === kind) && q.name.toLowerCase().includes(search));
+    if (total && !wantDone && kind === "all" && !search) {
+      const row = document.createElement("div");
+      row.className = "check-row";
+      row.innerHTML = `
+        <div class="check-info">
+          <div class="check-name">Chests Near Me</div>
+          <div class="check-meta">Closest first on your layer, until you stop</div>
+        </div>
+      `;
+      row.appendChild(followButton({ type: "chests" }));
+      list.appendChild(row);
+    }
     if (!shown.length) {
       list.innerHTML = `<div class="muted">${total ? "No quests match." : "Quests show up here once a save is loaded."}</div>`;
       return;
@@ -233,42 +247,204 @@
           <div class="check-name">${escapeHtml(q.name)} <span class="badge">${QUEST_KINDS[q.kind]}</span></div>
           <div class="check-meta">${escapeHtml([q.done ? "Complete" : questWhere(places), q.mod].filter(Boolean).join(" • "))}</div>
         </div>
-        ${places.length ? '<button class="btn-secondary" style="padding:6px 10px;font-size:12px">Map</button>' : ""}
       `;
-      row.querySelector("button")?.addEventListener("click", () => {
-        const [p] = questPlaces(q); // Link may have moved since the list was drawn
-        switchTab("nav");
-        setLayer(p.layer);
-        if (map) map.setView([p.z, p.x], 6);
-        openNoteDetail(p);
-        renderNoteMarkers();
-      });
+      if (places.length) row.appendChild(smallButton("Map", () => showSpot(questPlaces(q)[0]))); // Link may have moved since
+      if (!q.done) row.appendChild(followButton({ type: "quest", id: q.id }));
       list.appendChild(row);
     }
   }
 
-  // A new save can move a quest on: follow it to its next place, or stop when there is none.
-  function followQuests() {
-    const now = (spot) => {
-      const q = startedQuests().find((x) => x.id === spot.quest);
-      const places = q ? questPlaces(q) : [];
-      return places.find((p) => p.x === spot.x && p.z === spot.z) || places[0] || null;
-    };
-    const { navTarget: going, selectedNote: open } = state;
-    if (open?.quest) {
-      const next = now(open);
-      if (next) openNoteDetail(next);
-      else closeDetail();
+  function smallButton(label, onClick) {
+    const b = document.createElement("button");
+    b.className = "btn-secondary small-btn";
+    b.textContent = label;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  // Opens a quest's place or a chest on the map.
+  function showSpot(spot) {
+    switchTab("nav");
+    setLayer(spot.layer);
+    if (map) map.setView([spot.z, spot.x], 6);
+    if (spot.quest) {
+      openNoteDetail(spot);
+      renderNoteMarkers();
+    } else if (state.itemsById.has(spot.id)) {
+      openItemDetail(spot);
     }
-    if (going?.quest) {
-      const next = now(going);
-      state.navTarget = next;
-      if (next && (next.x !== going.x || next.z !== going.z)) {
-        state.navArrived = false;
-        state.lastNavBucket = null;
-        speakGuidance(`Next place for ${next.title}`, true);
-      }
+  }
+
+  // A new save can move a quest on while its details are open.
+  function refreshOpenQuest() {
+    const open = state.selectedNote;
+    if (!open?.quest) return;
+    const q = startedQuests().find((x) => x.id === open.quest);
+    const places = q ? questPlaces(q) : [];
+    const next = places.find((p) => p.x === open.x && p.z === open.z) || places[0];
+    if (next) openNoteDetail(next);
+    else closeDetail();
+  }
+
+  // --- Following a goal ---------------------------------------------------------
+  // One goal at a time: { type: "quest", id, at? } or { type: "chests" }. It always leads to one
+  // stop, the next place to go, or says why there is none.
+  const CHEST_CATS = [...MOD_CATS, "old_map", "sages_will"];
+  const CLEARLY_CLOSER = 0.85; // another place takes over only when it is this much closer
+  const AT_DOOR = 12; // metres from a cave's entrance that count as going in
+
+  function loadGoal() {
+    try {
+      const g = JSON.parse(localStorage.getItem("zeldaNotesGoal") || "null");
+      return g?.type === "chests" || (g?.type === "quest" && g.id) ? g : null;
+    } catch (_) {
+      return null;
     }
+  }
+
+  const sameGoal = (a, b) => Boolean(a && b) && a.type === b.type && a.id === b.id;
+
+  function distance3D(a, b) {
+    const up = typeof a.y === "number" && typeof b.y === "number" ? a.y - b.y : 0;
+    return Math.hypot(distance2D(a, b), up);
+  }
+
+  // The nearest of some places; stays with the last one until another is clearly closer.
+  function nearestStop(places, last) {
+    if (!places.length) return null;
+    if (!state.player.active) return last || places[0];
+    const far = (p) => distance3D(state.player, p);
+    const best = places.reduce((a, b) => (far(b) < far(a) ? b : a));
+    return last && far(best) > CLEARLY_CLOSER * far(last) ? last : best;
+  }
+
+  // Remembers the cave Link walked into, whichever chest is the stop. The caves' shapes aren't known
+  // here: he counts as inside from its entrance, or a chest in it, until he is well past both.
+  function noteCave() {
+    const near = (place, reach) => distance3D(state.player, place) < reach;
+    const caves = state.items.filter((it) => it.way?.in.length && it.layer === state.player.layer);
+    const doors = (it) => it.way.in.map(([x, y, z]) => ({ x, y, z }));
+    const entered = caves.find((it) => near(it, AT_DOOR) || doors(it).some((d) => near(d, AT_DOOR)));
+    if (entered) state.goalCave = entered.way.name;
+    else if (!caves.some((it) => it.way.name === state.goalCave && doors(it).some((d) => near(d, distance3D(d, it) + 40)))) state.goalCave = null;
+  }
+
+  // Where the goal leads now: { title, line, stop, done }.
+  function goalNow(goal) {
+    const last = state.goalStop;
+    if (goal.type === "quest") {
+      const q = startedQuests().find((x) => x.id === goal.id);
+      const title = q?.name || goal.name || "Quest";
+      if (!q) return { title, line: state.serverState?.loaded ? "Not started in this save" : "Waiting for a save" };
+      if (q.done) return { title, line: "Quest complete", done: true };
+      const places = questPlaces(q);
+      const same = (spot) => spot && places.find((p) => p.x === spot.x && p.z === spot.z);
+      const stop = same(goal.at) || nearestStop(places, same(last));
+      return stop ? { title, stop } : { title, line: "No fixed place for this step" };
+    }
+    const title = "Chests Near Me";
+    if (!state.player.active) return { title, line: "Waiting for Link's position" };
+    const covered = coveredTest(state.player.layer);
+    const left = state.items.filter((it) => CHEST_CATS.includes(it.cat) && it.layer === state.player.layer &&
+      !isDone(it) && !isLater(it) && !covered(it.x, it.z));
+    noteCave();
+    const chest = nearestStop(left, left.find((it) => it.id === (last?.chest || last?.id)));
+    if (!chest) return { title, line: "No chests left here" };
+    const door = wayIn(chest);
+    if (!door) return { title, stop: chest };
+    // Outside its cave: the way in first.
+    return { title, stop: state.goalCave === chest.way.name ? chest : { ...door, chest: chest.id } };
+  }
+
+  // Looks at the goal again after Link moved or a save came in, and moves the navigation along.
+  function updateGoal() {
+    if (!state.goal) return renderGoal(null);
+    const now = goalNow(state.goal);
+    if (now.stop && now.title !== state.goal.name && state.goal.type === "quest") saveGoal({ ...state.goal, name: now.title });
+    const before = state.goalStop;
+    const stop = now.stop || null;
+    const moved = !(before && stop && before.x === stop.x && before.z === stop.z);
+    state.goalStop = stop;
+    state.navTarget = stop;
+    if (moved) {
+      state.navArrived = false;
+      state.lastNavBucket = null;
+      state.lastNavLayerWarn = null;
+      if (before) speakGuidance(stop ? `Next stop: ${spotName(stop)}` : `${now.title}: ${now.line}`, true);
+    }
+    renderGoal(now);
+  }
+
+  const spotName = (spot) => (spot.cat ? itemDisplayName(spot) : spot.title);
+
+  function saveGoal(goal) {
+    state.goal = goal;
+    if (goal) localStorage.setItem("zeldaNotesGoal", JSON.stringify(goal));
+    else localStorage.removeItem("zeldaNotesGoal");
+  }
+
+  function follow(goal) {
+    state.goalStop = null;
+    saveGoal(goal);
+    updateGoal();
+    if (state.goalStop) startNavigation(state.goalStop, true);
+    else renderPlayerAndNav();
+    renderQuests();
+    renderNoteMarkers();
+  }
+
+  function stopFollowing() {
+    if (!state.goal) return;
+    saveGoal(null);
+    state.goalStop = null;
+    state.navTarget = null;
+    renderGoal(null);
+    renderPlayerAndNav();
+    renderQuests();
+    renderNoteMarkers();
+  }
+
+  const followsSpot = (spot) => state.goal?.id === spot.quest && state.goalStop?.x === spot.x && state.goalStop?.z === spot.z;
+
+  function followButton(goal) {
+    const on = sameGoal(goal, state.goal);
+    const b = smallButton(on ? "Following" : "Follow", () => (on ? stopFollowing() : follow(goal)));
+    b.classList.toggle("following", on);
+    b.title = on ? "Stop following" : "Follow this until you stop it";
+    return b;
+  }
+
+  // The Following card on Home and above the lists. Drawn again only when it changes.
+  let goalDrawn = "";
+  function renderGoal(now) {
+    const stop = now?.stop;
+    const lines = [];
+    if (stop) {
+      const near = stop.quest ? placeName(stop) : "";
+      lines.push(near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
+      lines.push([
+        `${Math.round(distance2D(state.player, stop))} m ${cardinalDir(bearingDeg(state.player, stop))}`,
+        { sky: "in the Sky", surface: "on the Surface", depths: "in the Depths" }[stop.layer],
+      ].filter(Boolean).join(", "));
+    } else if (now) {
+      lines.push(now.line);
+    }
+    const key = now ? JSON.stringify([now.title, lines, now.done]) : "";
+    if (key === goalDrawn) return;
+    goalDrawn = key;
+    document.querySelectorAll(".goal-card").forEach((card) => {
+      card.classList.toggle("hidden", !now);
+      card.replaceChildren();
+      if (!now) return;
+      const info = document.createElement("div");
+      info.className = "check-info";
+      info.innerHTML = `<div class="goal-label">${now.done ? "FINISHED" : "FOLLOWING"}</div>
+        <div class="goal-title">${escapeHtml(now.title)}</div>
+        ${lines.map((l) => `<div class="check-meta">${escapeHtml(l)}</div>`).join("")}`;
+      card.appendChild(info);
+      if (stop) card.appendChild(smallButton("Map", () => state.goalStop && showSpot(state.goalStop)));
+      card.appendChild(smallButton(now.done ? "OK" : "Stop", stopFollowing));
+    });
   }
 
   function modDetected(id) {
@@ -300,6 +476,10 @@
 
   function saveOverrides() {
     localStorage.setItem("zeldaNotesOverrides", JSON.stringify(state.overrides));
+    if (state.goal) { // a chest ticked off by hand is not the next stop any more
+      updateGoal();
+      renderPlayerAndNav();
+    }
   }
 
   function formatPlaytime(sec) {
@@ -997,7 +1177,7 @@
     noteLayerGroup.clearLayers();
     const q = state.search.trim().toLowerCase();
     // Switched off in the filters, the quest you opened or follow still shows.
-    const wanted = (q) => state.showQuests || q.id === state.selectedNote?.quest || q.id === state.navTarget?.quest;
+    const wanted = (q) => state.showQuests || q.id === state.selectedNote?.quest || q.id === state.goal?.id;
     const quests = startedQuests().filter(wanted).flatMap(questPlaces);
     for (const n of [...allNotes(), ...quests]) {
       if (n.layer !== state.layer) continue;
@@ -1066,6 +1246,7 @@
     $("btn-detail-toggle").classList.remove("hidden");
     $("btn-detail-delete").classList.add("hidden");
     $("btn-detail-note").classList.add("hidden");
+    $("btn-detail-navigate").textContent = "Navigate Here";
     $("btn-detail-way").classList.toggle("hidden", !wayIn(item));
     $("btn-detail-toggle").textContent = isDone(item) ? "Mark Incomplete" : "Mark Complete";
     $("detail-sheet").classList.remove("hidden");
@@ -1084,6 +1265,7 @@
     } else {
       $("detail-body").classList.add("hidden");
     }
+    $("btn-detail-navigate").textContent = !note.quest ? "Navigate Here" : followsSpot(note) ? "Stop Following" : "Follow Quest";
     $("detail-voice").replaceChildren(...(note.audio ? [voicePlayButton(note)] : []));
     $("btn-detail-toggle").classList.add("hidden");
     $("btn-detail-delete").classList.toggle("hidden", Boolean(note.bare || note.quest)); // stamps are removed in the game
@@ -1114,7 +1296,9 @@
     openNoteModal(state.pendingNoteCoords);
   }
 
-  function startNavigation(target) {
+  // Going somewhere else ends following: there is one arrow.
+  function startNavigation(target, following = false) {
+    if (!following) stopFollowing();
     state.navTarget = target;
     state.navArrived = false;
     state.lastNavBucket = null;
@@ -1212,6 +1396,7 @@
   function setPlayerPos(pos, pushToServer) {
     const prevLayer = state.player.layer;
     state.player = { ...state.player, ...pos, active: true };
+    if (state.goal) updateGoal();
     if (state.followLink && map) {
       if (state.player.layer !== prevLayer && state.player.layer !== state.layer) {
         setLayer(state.player.layer);
@@ -1932,7 +2117,7 @@
     state.discSet = new Set(s.discovered_ids || []);
     state.laterSet = new Set(s.later_ids || []);
     rebuildItems();
-    followQuests();
+    refreshOpenQuest();
     showSaveStatus();
 
     if (s.ftp_defaults && !state.ftpShown) {
@@ -1950,6 +2135,7 @@
       $("live-status-text").textContent = `Active telemetry source: ${s.live.source}`;
     }
     handleLiveMemory(s.live);
+    updateGoal();
     renderPlayData();
     renderMapMarkers();
     renderPlayerAndNav();
@@ -2255,7 +2441,14 @@
     $("btn-close-detail").addEventListener("click", closeDetail);
     $("btn-detail-navigate").addEventListener("click", () => {
       const target = state.selectedItem || state.selectedNote;
-      if (target) startNavigation(target);
+      if (target?.quest) {
+        const goal = { type: "quest", id: target.quest, at: { x: target.x, z: target.z } };
+        if (followsSpot(target)) stopFollowing();
+        else follow(goal);
+        openNoteDetail(target);
+      } else if (target) {
+        startNavigation(target);
+      }
     });
     $("btn-detail-way").addEventListener("click", () => {
       const target = state.selectedItem && wayIn(state.selectedItem);
@@ -2321,6 +2514,7 @@
     });
 
     $("btn-stop-nav").addEventListener("click", () => {
+      stopFollowing();
       state.navTarget = null;
       state.navArrived = false;
       state.lastNavBucket = null;

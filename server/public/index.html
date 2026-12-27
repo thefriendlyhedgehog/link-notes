@@ -36,7 +36,7 @@
     <!-- Main Tab Views -->
     <main class="views">
       <!-- 0. HOME LAUNCHER (Link Notes Grid) -->
-      <section id="view-home" class="view active">
+      <section id="view-home" class="view scrollable active">
         <div class="home-shell">
           <div class="home-title-bar">
             <div class="title-switcher" role="tablist" aria-label="Game Title">
@@ -52,6 +52,8 @@
             <div class="home-hero-title">TEARS OF THE KINGDOM</div>
             <div class="home-hero-badge">Nintendo Switch 2 Edition</div>
           </div>
+
+          <div class="goal-card check-row hidden"></div>
 
           <div class="launcher-grid">
             <button class="launcher-tile tile-map" data-go-tab="nav">
@@ -312,6 +314,7 @@
       <!-- 2. NOTES & CHECKLIST TAB -->
       <section id="view-notes" class="view scrollable">
         <div class="page-pad">
+          <div class="goal-card check-row hidden"></div>
           <div class="subtabs">
             <button class="subtab-btn active" data-subtab="checklist">100% Checklist</button>
             <button class="subtab-btn" data-subtab="quests">Quests</button>

@@ -1572,3 +1572,43 @@ html, body {
 .check-row .badge {
   white-space: nowrap;
 }
+
+.small-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.small-btn.following {
+  color: var(--cyan);
+  border-color: var(--cyan);
+}
+
+/* The goal being followed */
+.goal-card {
+  width: 100%;
+  max-width: 660px;
+  box-sizing: border-box;
+  border-color: var(--cyan);
+}
+
+.goal-card.hidden {
+  display: none;
+}
+
+.page-pad .goal-card {
+  max-width: none;
+  margin-bottom: 14px;
+}
+
+.goal-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: var(--cyan);
+}
+
+.goal-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--gold-bright);
+}
