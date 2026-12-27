@@ -1584,11 +1584,46 @@ html, body {
 }
 
 /* The goal being followed */
+.near-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.near-kinds .small-btn {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.near-kinds .small-btn.on {
+  color: var(--cyan);
+  border-color: var(--cyan);
+  text-decoration: none;
+}
+
 .goal-card {
   width: 100%;
   max-width: 660px;
   box-sizing: border-box;
   border-color: var(--cyan);
+}
+
+.goal-card,
+.near-row {
+  flex-wrap: wrap;
+}
+
+.goal-card .check-info,
+.near-row .check-info {
+  flex: 1 1 100%;
+}
+
+@media (min-width: 600px) {
+  .goal-card .check-info,
+  .near-row .check-info {
+    flex: 1 1 0;
+  }
 }
 
 .goal-card.hidden {

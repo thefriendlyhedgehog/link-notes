@@ -99,6 +99,8 @@
     activeCats: loadActiveCats(),
     selectedItem: null,
     selectedNote: null,
+    nearOff: new Set(JSON.parse(localStorage.getItem("zeldaNotesNearOff") || "[]")), // kinds that "What's Closest" leaves out
+    skips: new Set(JSON.parse(localStorage.getItem("zeldaNotesSkips") || "[]")),
     goal: loadGoal(), // what the player follows, see "Following a goal"
     goalStop: null,
     navTarget: null,
@@ -318,14 +320,23 @@
     const shown = (wantReady ? readyQuests() : all.filter((q) => q.done === wantDone)).filter((q) => (kind === "all" || q.kind === kind) && q.name.toLowerCase().includes(search));
     if (total && status === "active" && kind === "all" && !search) {
       const row = document.createElement("div");
-      row.className = "check-row";
+      row.className = "check-row near-row";
       row.innerHTML = `
         <div class="check-info">
-          <div class="check-name">Chests Near Me</div>
-          <div class="check-meta">Closest first on your layer, until you stop</div>
+          <div class="check-name">What's Closest</div>
+          <div class="check-meta">Leads you from one to the next on your layer</div>
+          <div class="near-kinds" role="group" aria-label="What to lead to"></div>
         </div>
       `;
-      row.appendChild(followButton({ type: "chests" }));
+      const kinds = row.querySelector(".near-kinds");
+      for (const [kind, label] of Object.entries(NEAR_KINDS)) {
+        const b = smallButton(label, () => setNear(kind, !nearOn(kind)));
+        b.classList.toggle("on", nearOn(kind));
+        b.setAttribute("aria-pressed", String(nearOn(kind)));
+        kinds.appendChild(b);
+      }
+      if (state.skips.size) row.querySelector(".check-info").appendChild(smallButton(`Bring back ${state.skips.size} skipped`, bringBackSkipped));
+      row.appendChild(followButton({ type: "near" }));
       list.appendChild(row);
     }
     if (!shown.length) {
@@ -394,16 +405,67 @@
   }
 
   // --- Following a goal ---------------------------------------------------------
-  // One goal at a time: { type: "quest", id, at? } or { type: "chests" }. It always leads to one
+  // One goal at a time: { type: "quest", id, at? } or { type: "near" }, the closest of the kinds
+  // that are switched on, one after another. It always leads to one
   // stop, the next place to go, or says why there is none.
-  const CHEST_CATS = [...MOD_CATS, "old_map", "sages_will"];
+  // Same kinds as the overlay on the Switch.
+  const NEAR_KINDS = {
+    quests: "Quests", koroks: "Koroks", outfits: "Outfits", weapons: "Weapons & Shields",
+    old_map: "Old Maps", sages_will: "Sage's Wills", other: "Other Chests",
+  };
+  function nearKind(item) {
+    if (item.cat === "outfit_chest") return "outfits";
+    if (item.cat === "treasure_chest") return item.internal?.startsWith("Weapon_") ? "weapons" : "other";
+    if (item.cat === "hidden_korok" || item.cat === "carry_korok") return "koroks";
+    return item.cat === "old_map" || item.cat === "sages_will" ? item.cat : null;
+  }
+  const nearOn = (kind) => !state.nearOff.has(kind);
+
+  function setNear(kind, on) {
+    if (on) state.nearOff.delete(kind);
+    else state.nearOff.add(kind);
+    localStorage.setItem("zeldaNotesNearOff", JSON.stringify([...state.nearOff]));
+    goalChanged();
+  }
+
+  // Skipped stops: an item, or a place of a quest until that quest is on its next step.
+  const skipKey = (spot) => (spot.quest ? `quest:${spot.quest}:${questById(spot.quest)?.step ?? 0}:${spot.x}:${spot.z}` : `item:${spot.chest || spot.id}`);
+  const isSkipped = (spot) => state.skips.has(skipKey(spot));
+
+  function saveSkips() {
+    localStorage.setItem("zeldaNotesSkips", JSON.stringify([...state.skips]));
+  }
+
+  function skipStop() {
+    if (!state.goalStop) return;
+    state.skips.add(skipKey(state.goalStop));
+    saveSkips();
+    goalChanged();
+  }
+
+  function bringBackSkipped() {
+    state.skips.clear();
+    saveSkips();
+    goalChanged();
+  }
+
+  function goalChanged() {
+    if (state.goal) {
+      updateGoal();
+      renderPlayerAndNav();
+      renderNoteMarkers();
+    }
+    renderQuests();
+  }
+
   const CLEARLY_CLOSER = 0.85; // another place takes over only when it is this much closer
   const AT_DOOR = 12; // metres from a cave's entrance that count as going in
 
   function loadGoal() {
     try {
       const g = JSON.parse(localStorage.getItem("zeldaNotesGoal") || "null");
-      return g?.type === "chests" || (g?.type === "quest" && g.id) ? g : null;
+      if (g?.type === "chests") return { type: "near" }; // what it was called before
+      return g?.type === "near" || (g?.type === "quest" && g.id) ? g : null;
     } catch (_) {
       return null;
     }
@@ -447,19 +509,27 @@
       const title = q?.name || goal.name || "Quest";
       if (!q) return { title, line: state.serverState?.loaded ? "Can't be started yet in this save" : "Waiting for a save" };
       if (q.done) return { title, line: "Quest complete", done: true };
-      const places = questPlaces(q);
+      const all = questPlaces(q), places = all.filter((p) => !isSkipped(p));
       const same = (spot) => spot && places.find((p) => p.x === spot.x && p.z === spot.z);
       const stop = same(goal.at) || nearestStop(places, same(last));
-      return stop ? { title, stop } : { title, line: noPlace(q) };
+      return stop ? { title, stop } : { title, line: all.length ? "Skipped for now" : noPlace(q) };
     }
-    const title = "Chests Near Me";
+    const title = "What's Closest";
     if (!hasPosition()) return { title, line: "Waiting for Link's position" };
     const covered = coveredTest(state.player.layer);
-    const left = state.items.filter((it) => CHEST_CATS.includes(it.cat) && it.layer === state.player.layer &&
-      !isDone(it) && !isLater(it) && !covered(it.x, it.z));
+    if (Object.keys(NEAR_KINDS).every((k) => !nearOn(k))) return { title, line: "Everything is switched off" };
+    const left = state.items.filter((it) => {
+      const kind = nearKind(it);
+      return kind && nearOn(kind) && it.layer === state.player.layer && !isDone(it) && !isLater(it) && !covered(it.x, it.z) && !isSkipped(it);
+    });
+    if (nearOn("quests")) {
+      for (const q of startedQuests()) if (!q.done) left.push(...questPlaces(q).filter((p) => p.layer === state.player.layer && !isSkipped(p)));
+    }
     noteCave();
-    const chest = nearestStop(left, left.find((it) => it.id === (last?.chest || last?.id)));
-    if (!chest) return { title, line: "No chests left here" };
+    const same = (it) => (last.quest ? it.quest === last.quest && it.x === last.x && it.z === last.z : it.id === (last.chest || last.id));
+    const chest = nearestStop(left, last && left.find(same));
+    if (!chest) return { title, line: state.skips.size ? "Nothing left here except what you skipped" : "Nothing left to find here" };
+    if (chest.quest) return { title, stop: chest };
     const door = wayIn(chest);
     if (!door) return { title, stop: chest };
     // Outside its cave: the way in first.
@@ -495,6 +565,10 @@
 
   function follow(goal) {
     state.goalStop = null;
+    if (goal.type === "quest") { // picked by hand: its skipped places count again
+      for (const key of [...state.skips]) if (key.startsWith(`quest:${goal.id}:`)) state.skips.delete(key);
+      saveSkips();
+    }
     saveGoal(goal);
     updateGoal();
     if (state.goalStop) startNavigation(state.goalStop, true);
@@ -531,6 +605,7 @@
     const lines = [];
     if (stop) {
       const near = stop.quest ? placeName(stop) : "";
+      if (stop.quest && state.goal?.type === "near") lines.push(`Quest: ${stop.title}`);
       lines.push(stop.starts ? `Starts ${near ? `near ${near}` : "here"}${stop.starts.who ? `, with ${stop.starts.who}` : ""}` : stop.name && stop.quest ? `Next stop: ${[stop.name, stop.when].filter(Boolean).join(". ")}` : near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
       lines.push([
         hasPosition() ? `${Math.round(distance2D(state.player, stop))} m ${cardinalDir(bearingDeg(state.player, stop))}` : "",
@@ -552,7 +627,10 @@
         <div class="goal-title">${escapeHtml(now.title)}</div>
         ${lines.map((l) => `<div class="check-meta">${escapeHtml(l)}</div>`).join("")}`;
       card.appendChild(info);
-      if (stop) card.appendChild(smallButton("Map", () => state.goalStop && showSpot(state.goalStop)));
+      if (stop) {
+        card.appendChild(smallButton("Map", () => state.goalStop && showSpot(state.goalStop)));
+        card.appendChild(smallButton("Skip", skipStop));
+      }
       card.appendChild(smallButton(now.done ? "OK" : "Stop", stopFollowing));
     });
   }
