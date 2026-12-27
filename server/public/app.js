@@ -186,7 +186,7 @@
       ...t, y: t.y || undefined, quest: q.id, id: `quest:${q.id}:${i}`, title: q.name, tag: QUEST_KINDS[q.kind],
       body: [q.mod ? `From ${q.mod}.` : "", q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
     }));
-    return state.player.active ? places.sort((a, b) => distance2D(state.player, a) - distance2D(state.player, b)) : places;
+    return hasPosition() ? places.sort((a, b) => distance2D(state.player, a) - distance2D(state.player, b)) : places;
   }
 
   // The named place around a spot, unless spoiler-free mode hides its name.
@@ -206,7 +206,7 @@
     return [
       places.length > 1 ? `${places.length} places` : "",
       p.layer.toUpperCase(),
-      state.player.active ? `${Math.round(distance2D(state.player, p))} m ${cardinalDir(bearingDeg(state.player, p))}` : `X:${p.x.toFixed(0)} Z:${p.z.toFixed(0)}`,
+      hasPosition() ? `${Math.round(distance2D(state.player, p))} m ${cardinalDir(bearingDeg(state.player, p))}` : `X:${p.x.toFixed(0)} Z:${p.z.toFixed(0)}`,
       near ? `near ${near}` : "",
     ].filter(Boolean).join(" • ");
   }
@@ -302,6 +302,9 @@
     }
   }
 
+  // Live from the Switch, or else where Link stood at the last save.
+  const hasPosition = () => state.player.active || state.testGps || state.player.source === "save_pos";
+
   const sameGoal = (a, b) => Boolean(a && b) && a.type === b.type && a.id === b.id;
 
   function distance3D(a, b) {
@@ -312,7 +315,7 @@
   // The nearest of some places; stays with the last one until another is clearly closer.
   function nearestStop(places, last) {
     if (!places.length) return null;
-    if (!state.player.active) return last || places[0];
+    if (!hasPosition()) return last || places[0];
     const far = (p) => distance3D(state.player, p);
     const best = places.reduce((a, b) => (far(b) < far(a) ? b : a));
     return last && far(best) > CLEARLY_CLOSER * far(last) ? last : best;
@@ -343,7 +346,7 @@
       return stop ? { title, stop } : { title, line: "No fixed place for this step" };
     }
     const title = "Chests Near Me";
-    if (!state.player.active) return { title, line: "Waiting for Link's position" };
+    if (!hasPosition()) return { title, line: "Waiting for Link's position" };
     const covered = coveredTest(state.player.layer);
     const left = state.items.filter((it) => CHEST_CATS.includes(it.cat) && it.layer === state.player.layer &&
       !isDone(it) && !isLater(it) && !covered(it.x, it.z));
@@ -423,7 +426,7 @@
       const near = stop.quest ? placeName(stop) : "";
       lines.push(near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
       lines.push([
-        `${Math.round(distance2D(state.player, stop))} m ${cardinalDir(bearingDeg(state.player, stop))}`,
+        hasPosition() ? `${Math.round(distance2D(state.player, stop))} m ${cardinalDir(bearingDeg(state.player, stop))}` : "",
         { sky: "in the Sky", surface: "on the Surface", depths: "in the Depths" }[stop.layer],
       ].filter(Boolean).join(", "));
     } else if (now) {
@@ -1376,8 +1379,11 @@
       }
       $("nav-hud").classList.remove("hidden");
       $("nav-hud-name").textContent = t.cat ? itemDisplayName(t) : t.title;
-      $("nav-hud-meta").textContent = `${dist} m ${cardinalDir(deg)}${elevTag} • ${t.layer.toUpperCase()}`;
+      const known = hasPosition();
+      $("nav-hud-meta").textContent = known ? `${dist} m ${cardinalDir(deg)}${elevTag} • ${t.layer.toUpperCase()}`
+        : `Waiting for Link's position • ${t.layer.toUpperCase()}`;
       $("nav-hud-arrow").style.transform = `rotate(${deg.toFixed(0)}deg)`;
+      $("nav-hud-arrow").style.visibility = known ? "" : "hidden";
     } else {
       $("nav-hud").classList.add("hidden");
     }
@@ -2770,7 +2776,9 @@
         if (live.active && live.source !== "save_pos") {
           setPlayerPos(live, false);
         } else {
-          state.player = { ...state.player, ...live };
+          const was = state.player;
+          state.player = { ...was, ...live };
+          if (state.goal && ["x", "y", "z", "layer", "source"].some((k) => was[k] !== live[k])) updateGoal();
           renderPlayerAndNav();
         }
         const pwSec = Number(live.pair_window_sec || 0);
