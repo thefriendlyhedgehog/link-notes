@@ -139,7 +139,7 @@ int main(int argc, char **argv) {
         printf("Q\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", quests::name(t, q, on), status[s.status(q)], t.text(q.mod), t.text(q.who),
                s.status(q) == quests::Done ? q.steps : s.stepNumber(t, q), q.steps, step ? t.text(step->help) : "");
         for (const quests::Spot &p : s.spots(t, q))
-            printf("P\t%.1f\t%.1f\t%.1f\t%d\t%s\t%s\n", p.at->x, p.at->y, p.at->z, p.at->layer, p.part ? t.text(p.part->name) : "", p.part ? t.text(p.part->when) : "");
+            printf("P\t%.1f\t%.1f\t%.1f\t%d\t%s\t%s\n", p.at->x, p.at->y, p.at->z, p.at->layer, t.text((p.part ? p.part : p.at)->name), t.text((p.part ? p.part : p.at)->when));
         if (s.doingParts(t, q))
             for (int i = 0; i < q.parts; i++) {
                 const quests::Place &p = t.places[q.firstPart + i];

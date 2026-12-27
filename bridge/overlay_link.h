@@ -28,6 +28,13 @@
 /* Which koroks were found, in the same way. */
 #define LN_KOROK_MAGIC 0x4c4b4e4cu /* "LNKL" */
 
+/* What the player follows, shared by the overlay and the phone app: the bridge passes it on. Every
+ * change gets a higher number, odd ones from the overlay and even ones from the app, so the newest
+ * one counts on both. The bridge sends its copy every few seconds; an overlay with a newer one
+ * answers with that, and with the same cookie: nobody on the network can know it. */
+#define LN_CHOICE_MAGIC 0x48434e4cu /* "LNCH" */
+#define LN_MAX_SKIPS    64u
+
 enum { LnLayer_Surface = 0, LnLayer_Sky = 1, LnLayer_Depths = 2 };
 
 typedef struct {
@@ -58,6 +65,27 @@ typedef struct {
     unsigned int table_id;                   /* both sides must be built from the same korok list */
     unsigned int found[LN_MAX_KOROKS / 32u];
 } LnKorokPacket;
+
+/* Sent up to skip[count]. */
+typedef struct {
+    unsigned int magic;
+    unsigned int cookie;
+    unsigned int rev;   /* 0 = nothing was chosen yet */
+    unsigned int goal;  /* flag of the quest to follow, 0 = none */
+    unsigned int only;  /* without a quest: 0 the closest of `kinds`, 1-5 one kind of chest, 6 all chests, 7 koroks */
+    unsigned int kinds; /* bits: quests, koroks, outfits, weapons, old maps, Sage's Wills, other chests */
+    unsigned int count;
+    unsigned int skip[LN_MAX_SKIPS][2]; /* 64-bit keys of skipped targets, high word first; the oldest one first */
+} LnChoicePacket;
+#define LN_CHOICE_SIZE(count) (28u + 8u * (count))
+#define LN_CHOICE_ONLYS 8u
+#define LN_CHOICE_KINDS 0x7fu
+
+/* A whole packet with values that make sense. */
+static inline int ln_choice_ok(const LnChoicePacket *p, long long size) {
+    return size >= 28 && p->magic == LN_CHOICE_MAGIC && p->count <= LN_MAX_SKIPS && size == (long long)LN_CHOICE_SIZE(p->count) &&
+           p->only < LN_CHOICE_ONLYS && p->kinds <= LN_CHOICE_KINDS;
+}
 
 typedef struct { unsigned int flag, value; } LnProgress;
 

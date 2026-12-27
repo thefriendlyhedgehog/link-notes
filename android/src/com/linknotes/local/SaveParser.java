@@ -359,6 +359,7 @@ public final class SaveParser {
                 JSONObject m = mods.getJSONObject(j);
                 if (m.getBoolean("detected") && names.has(m.getString("id"))) entry.put("name", names.getString(m.getString("id")));
             }
+            entry.put("flag", q.getLong("flag"));
             if (now == QUEST_READY) { // everything it waits for has happened: it can be started
                 JSONObject start = q.getJSONObject("start");
                 entry.put("done", false);
@@ -369,13 +370,14 @@ public final class SaveParser {
                 continue;
             }
             boolean done = now == QUEST_COMPLETE;
+            entry.put("now", now & 0xFFFFFFFFL);
             JSONArray at = new JSONArray();
             JSONArray targets = done ? null : q.getJSONObject("steps").optJSONArray(Long.toString(now & 0xFFFFFFFFL));
             for (int j = 0; targets != null && j < targets.length(); j++) {
                 JSONObject t = targets.getJSONObject(j);
                 if (t.has("off") && holds(t.getJSONArray("off"), table)) continue;
                 JSONObject place = new JSONObject();
-                for (String k : new String[] {"x", "y", "z", "layer"}) place.put(k, t.get(k));
+                for (String k : new String[] {"x", "y", "z", "layer", "name", "when"}) if (t.has(k)) place.put(k, t.get(k));
                 at.put(place);
             }
             entry.put("done", done);

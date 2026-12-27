@@ -70,6 +70,8 @@
     { id: "vm_dep_03", name: "Construct Factory", layer: "depths", x: 869, z: 2174 },
   ];
 
+  const NEAR_TITLES = ["What's Closest", "Closest Outfits", "Closest Weapons & Shields", "Closest Old Maps", "Closest Sage's Wills", "Closest Other Chests", "Closest Chests", "Closest Koroks"];
+
   const state = {
     items: [],
     stockItems: [],
@@ -100,7 +102,8 @@
     selectedItem: null,
     selectedNote: null,
     nearOff: new Set(JSON.parse(localStorage.getItem("zeldaNotesNearOff") || "[]")), // kinds that "What's Closest" leaves out
-    skips: new Set(JSON.parse(localStorage.getItem("zeldaNotesSkips") || "[]")),
+    skips: new Set(JSON.parse(localStorage.getItem("zeldaNotesSkips") || "[]").filter((k) => /^[0-9a-f]{16}$/.test(k))),
+    choice: JSON.parse(localStorage.getItem("zeldaNotesChoice") || '{"rev":0,"goal":0,"only":0}'), // the last one shared with the Switch
     goal: loadGoal(), // what the player follows, see "Following a goal"
     goalStop: null,
     navTarget: null,
@@ -198,7 +201,7 @@
     });
     const places = spots.map((t, i) => ({
       ...t, y: t.y || undefined, quest: q.id, id: `quest:${q.id}:${i}`, title: q.name, tag: QUEST_KINDS[q.kind], starts: q.start ? { who: q.who } : undefined,
-      body: [q.mod ? `From ${q.mod}.` : "", q.start ? howToStart(q) : t.name ? `Still to do: ${[t.name, t.when].filter(Boolean).join(". ")}.` : q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
+      body: [q.mod ? `From ${q.mod}.` : "", q.start ? howToStart(q) : t.name ? `${q.parts ? "Still to do: " : "Go to "}${[t.name, t.when].filter(Boolean).join(". ")}.` : q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
     }));
     return hasPosition() ? places.sort((a, b) => distance2D(state.player, a) - distance2D(state.player, b)) : places;
   }
@@ -215,7 +218,8 @@
   }
 
   const noPlace = (q) => (q.start ? "Where it starts isn't known" : "No fixed place for this step");
-  const howToStart = (q) => (!q.at.length ? "You can start this quest, but the app doesn't know where." : q.who ? `Starts here, with ${q.who}.` : "This quest starts here.");
+  const howToStart = (q) => (!q.at.length ? "You can start this quest, but the app doesn't know where." :
+    [q.who ? `Starts here, with ${q.who}.` : "This quest starts here.", q.at[0].when ? `There from ${q.at[0].when}.` : ""].filter(Boolean).join(" "));
 
   function questWhere(places, q) {
     if (!places.length) return noPlace(q);
@@ -420,19 +424,38 @@
     return item.cat === "old_map" || item.cat === "sages_will" ? item.cat : null;
   }
   const nearOn = (kind) => !state.nearOff.has(kind);
+  // `only` of a goal, as in the overlay: 0 what is switched on, 1-5 one kind of chest, 6 all chests, 7 koroks.
+  function nearWanted(only) {
+    const all = Object.keys(NEAR_KINDS), chests = all.slice(2);
+    return !only ? all.filter(nearOn) : only === 7 ? ["koroks"] : only === 6 ? chests : [chests[only - 1]];
+  }
 
   function setNear(kind, on) {
     if (on) state.nearOff.delete(kind);
     else state.nearOff.add(kind);
     localStorage.setItem("zeldaNotesNearOff", JSON.stringify([...state.nearOff]));
+    shareChoice({ kinds: Object.keys(NEAR_KINDS).reduce((bits, k, i) => bits | (nearOn(k) ? 1 << i : 0), 0) });
     goalChanged();
   }
 
-  // Skipped stops: an item, or a place of a quest until that quest is on its next step.
-  const skipKey = (spot) => (spot.quest ? `quest:${spot.quest}:${questById(spot.quest)?.step ?? 0}:${spot.x}:${spot.z}` : `item:${spot.chest || spot.id}`);
+  const hex8 = (n) => (n >>> 0).toString(16).padStart(8, "0");
+
+  // Skipped stops, named as in the overlay: a chest by its guid, a korok by its flag, a place of a
+  // quest by the quest's flag and the step it is on, so it counts again on the next step.
+  function skipKey(spot) {
+    if (spot.quest) {
+      const q = questById(spot.quest);
+      const words = new Uint32Array([q?.now || 0, 0, 0, 0]);
+      new Float32Array(words.buffer).set([spot.x, spot.y || 0, spot.z], 1);
+      return hex8(q?.flag || 0) + hex8(words.reduce((h, w) => Math.imul(h ^ w, 0x01000193), 0x811c9dc5));
+    }
+    const it = state.itemsById.get(spot.chest || spot.id) || spot;
+    return it.guid ? BigInt(it.guid).toString(16).padStart(16, "0") : "4b4f524b" + hex8(it.hash || 0);
+  }
   const isSkipped = (spot) => state.skips.has(skipKey(spot));
 
   function saveSkips() {
+    while (state.skips.size > 64) state.skips.delete(state.skips.values().next().value); // the oldest one comes back
     localStorage.setItem("zeldaNotesSkips", JSON.stringify([...state.skips]));
   }
 
@@ -440,12 +463,52 @@
     if (!state.goalStop) return;
     state.skips.add(skipKey(state.goalStop));
     saveSkips();
+    shareChoice({ skips: [...state.skips] });
     goalChanged();
   }
 
   function bringBackSkipped() {
     state.skips.clear();
     saveSkips();
+    shareChoice({ skips: [] });
+    goalChanged();
+  }
+
+  // What is followed, switched on and skipped is the same in the overlay on the Switch: the newest
+  // change counts on both. The phone's server and the bridge pass it on.
+  async function shareChoice(change) {
+    try {
+      const r = await fetch("/api/choice", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
+      if (r.ok) keepChoice(await r.json());
+    } catch (_) {
+      // stays on this phone until the next change
+    }
+  }
+
+  function keepChoice(c) {
+    state.choice = c;
+    localStorage.setItem("zeldaNotesChoice", JSON.stringify({ rev: c.rev, goal: c.goal, only: c.only }));
+  }
+
+  // Changed on the Switch.
+  function takeChoice(c) {
+    const was = state.choice;
+    if (c.rev === was.rev) return;
+    const q = c.goal && [...startedQuests(), ...readyQuests()].find((x) => x.flag === c.goal);
+    if (c.goal && !q && !state.serverState?.loaded) return; // tried again once the save is there
+    keepChoice(c);
+    state.nearOff = new Set(Object.keys(NEAR_KINDS).filter((_, i) => !((c.kinds >> i) & 1)));
+    localStorage.setItem("zeldaNotesNearOff", JSON.stringify([...state.nearOff]));
+    state.skips = new Set(c.skips);
+    saveSkips();
+    // Only a goal that changed starts something here: after Stop on this phone it stays stopped.
+    if (c.goal !== was.goal || c.only !== was.only) {
+      const goal = q ? { type: "quest", id: q.id } : c.goal ? null : { type: "near", only: c.only };
+      if (goal && !sameGoal(goal, state.goal)) {
+        state.goalStop = null;
+        saveGoal(goal);
+      }
+    }
     goalChanged();
   }
 
@@ -465,7 +528,7 @@
     try {
       const g = JSON.parse(localStorage.getItem("zeldaNotesGoal") || "null");
       if (g?.type === "chests") return { type: "near" }; // what it was called before
-      return g?.type === "near" || (g?.type === "quest" && g.id) ? g : null;
+      return (g?.type === "near" && (g.only ?? 0) in NEAR_TITLES) || (g?.type === "quest" && g.id) ? g : null;
     } catch (_) {
       return null;
     }
@@ -474,7 +537,7 @@
   // Live from the Switch, or else where Link stood at the last save.
   const hasPosition = () => state.player.active || state.testGps || state.player.source === "save_pos";
 
-  const sameGoal = (a, b) => Boolean(a && b) && a.type === b.type && a.id === b.id;
+  const sameGoal = (a, b) => Boolean(a && b) && a.type === b.type && a.id === b.id && (a.only || 0) === (b.only || 0);
 
   function distance3D(a, b) {
     const up = typeof a.y === "number" && typeof b.y === "number" ? a.y - b.y : 0;
@@ -514,15 +577,16 @@
       const stop = same(goal.at) || nearestStop(places, same(last));
       return stop ? { title, stop } : { title, line: all.length ? "Skipped for now" : noPlace(q) };
     }
-    const title = "What's Closest";
+    const title = NEAR_TITLES[goal.only || 0];
+    const wanted = nearWanted(goal.only);
     if (!hasPosition()) return { title, line: "Waiting for Link's position" };
     const covered = coveredTest(state.player.layer);
-    if (Object.keys(NEAR_KINDS).every((k) => !nearOn(k))) return { title, line: "Everything is switched off" };
+    if (!wanted.length) return { title, line: "Everything is switched off" };
     const left = state.items.filter((it) => {
       const kind = nearKind(it);
-      return kind && nearOn(kind) && it.layer === state.player.layer && !isDone(it) && !isLater(it) && !covered(it.x, it.z) && !isSkipped(it);
+      return wanted.includes(kind) && it.layer === state.player.layer && !isDone(it) && !isLater(it) && !covered(it.x, it.z) && !isSkipped(it);
     });
-    if (nearOn("quests")) {
+    if (wanted.includes("quests")) {
       for (const q of startedQuests()) if (!q.done) left.push(...questPlaces(q).filter((p) => p.layer === state.player.layer && !isSkipped(p)));
     }
     noteCave();
@@ -566,10 +630,12 @@
   function follow(goal) {
     state.goalStop = null;
     if (goal.type === "quest") { // picked by hand: its skipped places count again
-      for (const key of [...state.skips]) if (key.startsWith(`quest:${goal.id}:`)) state.skips.delete(key);
+      const flag = hex8(questById(goal.id)?.flag || 0);
+      for (const key of [...state.skips]) if (key.startsWith(flag)) state.skips.delete(key);
       saveSkips();
     }
     saveGoal(goal);
+    shareChoice({ goal: goal.type === "quest" ? questById(goal.id)?.flag || 0 : 0, only: goal.only || 0, skips: [...state.skips] });
     updateGoal();
     if (state.goalStop) startNavigation(state.goalStop, true);
     else renderPlayerAndNav();
@@ -606,7 +672,7 @@
     if (stop) {
       const near = stop.quest ? placeName(stop) : "";
       if (stop.quest && state.goal?.type === "near") lines.push(`Quest: ${stop.title}`);
-      lines.push(stop.starts ? `Starts ${near ? `near ${near}` : "here"}${stop.starts.who ? `, with ${stop.starts.who}` : ""}` : stop.name && stop.quest ? `Next stop: ${[stop.name, stop.when].filter(Boolean).join(". ")}` : near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
+      lines.push(stop.starts ? `Starts ${near ? `near ${near}` : "here"}${stop.starts.who ? `, with ${stop.starts.who}` : ""}${stop.when ? `. ${stop.when}` : ""}` : stop.name && stop.quest ? `Next stop: ${[stop.name, stop.when].filter(Boolean).join(". ")}` : near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
       lines.push([
         hasPosition() ? `${Math.round(distance2D(state.player, stop))} m ${cardinalDir(bearingDeg(state.player, stop))}` : "",
         { sky: "in the Sky", surface: "on the Surface", depths: "in the Depths" }[stop.layer],
@@ -2964,6 +3030,7 @@
           if (state.lastSharingRev !== null) await loadSharingData();
           state.lastSharingRev = live.sharing_rev;
         }
+        if (live.choice_rev !== undefined && live.choice_rev !== state.choice.rev) takeChoice(await getJson("/api/choice"));
         if (live.active && live.source !== "save_pos") {
           setPlayerPos(live, false);
         } else {

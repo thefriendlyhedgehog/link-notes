@@ -411,15 +411,17 @@ def quest_log(
             continue
         entry = {k: q[k] for k in ("id", "name", "kind", "mod") if k in q}
         entry["name"] = next((q["names"][m] for m in on if m in q.get("names", {})), q["name"])
+        entry["flag"] = q["flag"]
         if now == QUEST_READY:  # everything it waits for has happened: it can be started
             ready.append({**entry, "done": False, "start": True, "who": q["start"].get("who", ""), "at": q["start"]["at"]})
             continue
         entry["done"] = now == QUEST_COMPLETE
+        entry["now"] = now  # with the flag, what the overlay calls this step
         entry["of"] = len(q["order"])
         # Which step it is on, from 1; 0 for one this list does not have.
         entry["step"] = entry["of"] if entry["done"] else q["order"].index(now) + 1 if now in q["order"] else 0
         entry["at"] = [] if entry["done"] else [
-            {k: t[k] for k in ("x", "y", "z", "layer")}
+            {k: t[k] for k in ("x", "y", "z", "layer", "name", "when") if k in t}
             for t in q["steps"].get(str(now), []) if not ("off" in t and _holds(t["off"], table))
         ]
         # Something to do one by one, in any order: what is left is where the quest leads.

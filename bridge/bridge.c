@@ -791,7 +791,7 @@ static void poll_pair_discovery_locked(int fd) {
         }
     }
 
-    /* Check both :8767 beacon listener and ephemeral fd (non-blocking MSG_DONTWAIT=0x80) */
+    /* The :8767 beacon listener; read_inbox_locked reads the other socket. */
     char rx[256];
     if (g_pair_fd >= 0) {
         const s64 rlen = g_nn_recv(g_pair_fd, rx, sizeof(rx) - 1u, 0x80);
@@ -799,11 +799,6 @@ static void poll_pair_discovery_locked(int fd) {
             rx[rlen] = 0;
             if (handle_znpair_rx(rx, rlen)) return;
         }
-    }
-    const s64 rlen = g_nn_recv(fd, rx, sizeof(rx) - 1u, 0x80);
-    if (rlen > 7) {
-        rx[rlen] = 0;
-        if (handle_znpair_rx(rx, rlen)) return;
     }
 
     if (g_last_pair_tick && (now - g_last_pair_tick) < min_step) return;
@@ -832,6 +827,120 @@ static void poll_pair_discovery_locked(int fd) {
     g_nn_sendto(fd, ping, pos, 0, &baddr, sizeof(baddr));
 }
 
+/* [choice] */
+/* What the player follows, see LnChoicePacket. Changed only while g_udp_lock is held. */
+static LnChoicePacket g_choice = {.magic = LN_CHOICE_MAGIC};
+static u32 g_choice_for_phone, g_choice_for_overlay; /* 1 = to be sent */
+
+/* The line after `key` in a message from the phone, or 0. */
+static const char *choice_field(const char *msg, const char *key) {
+    for (const char *p = msg; *p; p++) {
+        if (p != msg && p[-1] != '\n') continue;
+        u32 i = 0;
+        while (key[i] && p[i] == key[i]) i++;
+        if (!key[i]) return p + i;
+    }
+    return 0;
+}
+
+/* At most 8 digits. Returns how many there were. */
+static u32 choice_hex(const char *p, u32 *out) {
+    u32 n = 0, v = 0;
+    for (; n < 8u; n++) {
+        const char c = p[n];
+        if (c >= '0' && c <= '9') v = v << 4 | (u32)(c - '0');
+        else if (c >= 'a' && c <= 'f') v = v << 4 | (u32)(c - 'a' + 10);
+        else break;
+    }
+    *out = v;
+    return n;
+}
+
+/* Text from the phone, all numbers in hex: "LNCHOICE", or "LNWANT" when it asks for ours. */
+static void choice_from_phone(const char *msg) {
+    const char *tok = choice_field(msg, "token=");
+    u32 i = 0;
+    if (!tok || !g_token[0]) return;
+    while (g_token[i] && tok[i] == g_token[i]) i++;
+    if (g_token[i] || (tok[i] && tok[i] != '\n')) return;
+    if (msg[2] == 'W') {
+        g_choice_for_phone = 1;
+        return;
+    }
+    static LnChoicePacket in;
+    kh_memset(&in, 0, sizeof(in));
+    in.magic = LN_CHOICE_MAGIC;
+    static const char *const keys[] = {"rev=", "goal=", "only=", "kinds="};
+    u32 *const to[] = {&in.rev, &in.goal, &in.only, &in.kinds};
+    for (i = 0; i < 4u; i++) {
+        const char *v = choice_field(msg, keys[i]);
+        if (!v || !choice_hex(v, to[i])) return;
+    }
+    const char *s = choice_field(msg, "skips=");
+    for (; s && in.count < LN_MAX_SKIPS; s += 16) {
+        if (*s == ',') s++;
+        if (choice_hex(s, &in.skip[in.count][0]) != 8u || choice_hex(s + 8, &in.skip[in.count][1]) != 8u) break;
+        in.count++;
+    }
+    if (in.rev <= g_choice.rev || !ln_choice_ok(&in, LN_CHOICE_SIZE(in.count))) return;
+    kh_memcpy(&g_choice, &in, sizeof(in));
+    g_choice_for_overlay = 1;
+}
+
+static u32 choice_cookie(void) {
+    static u32 cookie;
+    while (!cookie) cookie = (u32)(read_cntvct() * 0x9e3779b97f4a7c15ULL >> 32);
+    return cookie;
+}
+
+/* Answers from the phone and the overlay, without waiting. */
+static void read_inbox_locked(int fd) {
+    static union { char text[1400]; LnChoicePacket choice; } rx;
+    for (u32 i = 0; g_nn_recv && i < 4u; i++) {
+        const s64 n = g_nn_recv(fd, rx.text, sizeof(rx.text) - 1u, 0x80 /* MSG_DONTWAIT */);
+        if (n <= 7) return;
+        rx.text[n] = 0;
+        if (ln_choice_ok(&rx.choice, n)) {
+            if (rx.choice.cookie != choice_cookie() || rx.choice.rev <= g_choice.rev) continue;
+            kh_memcpy(&g_choice, &rx.choice, (u32)n);
+            g_choice_for_phone = 1;
+        } else if (rx.text[0] == 'L' && rx.text[1] == 'N' && (rx.text[2] == 'C' || rx.text[2] == 'W')) {
+            choice_from_phone(rx.text);
+        } else if (!g_token[0] || g_http_fail_streak >= 2u) {
+            handle_znpair_rx(rx.text, n);
+        }
+    }
+}
+
+static u32 append_hex(char *d, u32 p, u32 cap, u32 v) {
+    for (int at = 28; at >= 0 && p + 1u < cap; at -= 4) d[p++] = "0123456789abcdef"[v >> at & 15u];
+    return p;
+}
+
+static u32 choice_json(char *d, u32 cap) {
+    u32 p = append_str(d, 0, cap, "{\"type\":\"choice\",\"rev\":");
+    p = append_u32(d, p, cap, g_choice.rev);
+    p = append_str(d, p, cap, ",\"goal\":");
+    p = append_u32(d, p, cap, g_choice.goal);
+    p = append_str(d, p, cap, ",\"only\":");
+    p = append_u32(d, p, cap, g_choice.only);
+    p = append_str(d, p, cap, ",\"kinds\":");
+    p = append_u32(d, p, cap, g_choice.kinds);
+    p = append_str(d, p, cap, ",\"skips\":[");
+    for (u32 i = 0; i < g_choice.count; i++) {
+        p = append_str(d, p, cap, i ? ",\"" : "\"");
+        p = append_hex(d, p, cap, g_choice.skip[i][0]);
+        p = append_hex(d, p, cap, g_choice.skip[i][1]);
+        p = append_str(d, p, cap, "\"");
+    }
+    p = append_str(d, p, cap, "],\"tok\":\"");
+    p = append_str(d, p, cap, g_token);
+    p = append_str(d, p, cap, "\"}");
+    d[p] = 0;
+    return p;
+}
+/* [/choice] */
+
 static void send_udp_packet(const char *msg, u32 len) {
     if (!g_nn_socket || !g_nn_sendto) return;
 
@@ -852,6 +961,7 @@ static void send_udp_packet(const char *msg, u32 len) {
     }
     const int fd = g_sock_fd;
     if (fd >= 0) {
+        read_inbox_locked(fd);
         if (!g_token[0] || g_http_fail_streak >= 2u) {
             poll_pair_discovery_locked(fd);
         }
@@ -1601,6 +1711,23 @@ static void send_to_overlay(const void *pkt, u32 size) {
 
 /* Both are sent when something moved, and every third time for an overlay that was just opened.
  * They return how many flags the game has. */
+/* The player's choices: when the phone changed them, and every third second for an overlay that was
+ * just opened or has newer ones. */
+static void send_choice_overlay(int due) {
+    static LnChoicePacket pkt;
+    static u32 waited;
+    spin_lock(&g_udp_lock);
+    if (due) waited++;
+    const int send = g_choice_for_overlay || waited >= 3u;
+    if (send) {
+        waited = g_choice_for_overlay = 0;
+        kh_memcpy(&pkt, &g_choice, sizeof(pkt));
+        pkt.cookie = choice_cookie();
+    }
+    spin_unlock(&g_udp_lock);
+    if (send) send_to_overlay(&pkt, LN_CHOICE_SIZE(pkt.count));
+}
+
 static u32 send_live_quests(u64 mgr) {
     static LnQuestPacket now, sent;
     static u32 waited;
@@ -1648,6 +1775,7 @@ static void send_live_flags(u64 now) {
     if (last && (now - last) < (g_tick_freq ? g_tick_freq : 19200000ULL)) return;
     if (__atomic_exchange_n(&busy, 1u, __ATOMIC_ACQ_REL)) return;
     last = now;
+    send_choice_overlay(1);
     static LnLivePacket pkt;
     u32 found = 0;
     const u64 mgr = ln_flag_manager(g_modules[g_main_idx].base);
@@ -1693,6 +1821,26 @@ static int overlay_update_due(u64 now) {
     return !g_last_overlay_tick || (now - g_last_overlay_tick) >= (g_tick_freq ? g_tick_freq / 20u : 960000ULL);
 }
 
+/* Passes on what read_inbox_locked got. */
+static void share_choice(void) {
+    static char json[1536];
+    static volatile u32 busy;
+    if (__atomic_exchange_n(&busy, 1u, __ATOMIC_ACQ_REL)) return;
+    if (g_choice_for_overlay) send_choice_overlay(0);
+    u32 len = 0;
+    spin_lock(&g_udp_lock);
+    if (g_choice_for_phone && g_choice.rev) len = choice_json(json, sizeof(json));
+    g_choice_for_phone = 0;
+    spin_unlock(&g_udp_lock);
+    if (len) {
+        send_udp_packet(json, len);
+        log_x("porter: choices sent to the phone rev=", g_choice.rev);
+        log_s("\n");
+        flush_log();
+    }
+    __atomic_store_n(&busy, 0u, __ATOMIC_RELEASE);
+}
+
 static void send_pos_udp(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const char *layer) {
     const u64 now = read_cntvct();
     /* The on-screen arrow gets up to 20 updates a second; the phone needs only 5. */
@@ -1721,12 +1869,15 @@ static void send_pos_udp(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const c
     pos = append_hundredths(json, pos, sizeof(json), fz);
     pos = append_str(json, pos, sizeof(json), ",\"layer\":\"");
     pos = append_str(json, pos, sizeof(json), layer);
-    pos = append_str(json, pos, sizeof(json), "\",\"tok\":\"");
+    pos = append_str(json, pos, sizeof(json), "\",\"ch\":"); /* the phone answers when it has another one */
+    pos = append_u32(json, pos, sizeof(json), g_choice.rev);
+    pos = append_str(json, pos, sizeof(json), ",\"tok\":\"");
     pos = append_str(json, pos, sizeof(json), g_token);
     pos = append_str(json, pos, sizeof(json), "\"}");
     json[pos] = 0;
 
     send_udp_packet(json, pos);
+    share_choice();
     static volatile u32 logged_pos;
     if (!__atomic_exchange_n(&logged_pos, 1u, __ATOMIC_ACQ_REL)) {
         log_s("porter: first pos UDP packet sent\n");

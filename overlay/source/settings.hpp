@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "arrow.hpp"
+#include "choice.hpp"
 #include "quests.hpp"
 
 struct Settings {
@@ -52,8 +53,51 @@ struct Settings {
         color = number("arrow_color", ColorCount);
         only = number("only", FollowCount);
         goal = uint32_t(std::strtoul(get("goal").c_str(), nullptr, 10));
+        loadSkips();
+        shared.start(choices(), uint32_t(std::strtoul(get("choice").c_str(), nullptr, 10)));
     }
-    void save() const {
+    void save() {
+        write();
+        share();
+    }
+
+    // What the phone app has too.
+    choice::Shared shared;
+    void (*onShared)() = nullptr; // a shared choice was changed here
+    static_assert(FollowCount == LN_CHOICE_ONLYS && (1 << NearCount) - 1 == LN_CHOICE_KINDS && quests::Skips::Max == LN_MAX_SKIPS);
+
+    choice::Choices choices() const {
+        uint32_t kinds = nearQuests | nearKoroks << 1;
+        for (int k = 1; k < chests::KindCount; k++) kinds |= uint32_t(nearChests[k]) << (k + 1);
+        return {goal, uint32_t(only), kinds, skips.keys()};
+    }
+    void take(const choice::Choices &c) {
+        goal = c.goal;
+        only = int(c.only);
+        nearQuests = c.kinds & 1;
+        nearKoroks = c.kinds >> 1 & 1;
+        for (int k = 1; k < chests::KindCount; k++) nearChests[k] = c.kinds >> (k + 1) & 1;
+        skips.clear();
+        for (uint64_t key : c.skips) skips.add(key);
+        write();
+        writeSkips();
+        set("choice", std::to_string(shared.rev()));
+    }
+
+    // Skipped targets, in a file of their own.
+    quests::Skips skips;
+    void saveSkips() {
+        writeSkips();
+        share();
+    }
+
+private:
+    void share() {
+        if (!shared.note(choices())) return;
+        set("choice", std::to_string(shared.rev()));
+        if (onShared) onShared();
+    }
+    void write() const {
         set("only_layer", onlyLayer ? "1" : "0");
         set("koroks", nearKoroks ? "1" : "0");
         set("near_quests", nearQuests ? "1" : "0");
@@ -66,8 +110,6 @@ struct Settings {
         set("goal", std::to_string(goal));
     }
 
-    // Skipped targets, in a file of their own.
-    quests::Skips skips;
     void loadSkips() {
         FILE *f = std::fopen(SkipFile, "rb");
         if (!f) return;
@@ -76,7 +118,7 @@ struct Settings {
         std::fclose(f);
         for (size_t i = 0; i < n; i++) skips.add(keys[i]);
     }
-    void saveSkips() const {
+    void writeSkips() const {
         ult::createDirectory("sdmc:/config/nearest-chests/");
         FILE *f = std::fopen(SkipFile, "wb");
         if (!f) return;
@@ -84,7 +126,6 @@ struct Settings {
         std::fclose(f);
     }
 
-private:
     static constexpr const char *NearKey[chests::KindCount] = {"", "near_outfits", "near_weapons", "near_old_maps", "near_wills", "near_other"};
     static constexpr const char *SkipFile = "sdmc:/config/nearest-chests/skipped.bin";
     static constexpr const char *File = "sdmc:/config/nearest-chests/config.ini";

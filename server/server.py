@@ -34,6 +34,7 @@ ACTOR_NAMES_PATH = DATA_DIR / "actor_names.json"
 MODS_PATH = DATA_DIR / "mods.json"
 QUESTS_PATH = DATA_DIR / "quests.json"
 NOTES_PATH = DATA_DIR / "notes.json"
+CHOICE_PATH = DATA_DIR / "choice.json"
 NOTES_AUDIO_DIR = DATA_DIR / "notes_audio"
 NOTE_AUDIO_TYPES = ("audio/webm", "audio/ogg", "audio/mp4")
 NOTE_AUDIO_MAX = 8 * 1024 * 1024
@@ -206,6 +207,67 @@ def _sanitize_tsv_field(val: Any, max_len: int = 63) -> str:
     return re.sub(r"[\t\r\n]+", " ", str(val or "")).strip()[:max_len]
 
 
+class Choice:
+    """What the player follows, shared with the overlay on the Switch (LnChoicePacket in bridge/overlay_link.h).
+
+    Every change gets a higher number, even ones from here and odd ones from the Switch: the newest
+    counts on both. Same rules as android/.../Choice.java."""
+
+    MAX_SKIPS = 64
+    LIMITS = {"goal": 0xFFFFFFFF, "only": 7, "kinds": 127}
+
+    def __init__(self, saved: Any = None) -> None:
+        self.rev = 0
+        self.values: dict[str, Any] = {"goal": 0, "only": 0, "kinds": 127, "skips": []}
+        self.answered = 0.0
+        if isinstance(saved, dict):
+            try:
+                self._set(saved, saved.get("rev", 0))
+            except (ValueError, TypeError):
+                pass
+
+    def _set(self, o: dict[str, Any], rev: Any) -> None:
+        """Takes the fields that `o` has. Nothing changes when one of them makes no sense."""
+        new = {k: int(o.get(k, self.values[k])) for k in self.LIMITS}
+        if any(not 0 <= new[k] <= top for k, top in self.LIMITS.items()) or not 0 <= int(rev) <= 0xFFFFFFFF:
+            raise ValueError("out of range")
+        skips = list(o.get("skips", self.values["skips"]))[-self.MAX_SKIPS:]
+        if not all(isinstance(s, str) and re.fullmatch("[0-9a-f]{16}", s) for s in skips):
+            raise ValueError("not a key")
+        self.values = {**new, "skips": skips}
+        self.rev = int(rev)
+
+    def change(self, o: dict[str, Any]) -> bool:
+        """A change made in the app."""
+        before = self.values
+        self._set(o, self.rev)
+        if self.values == before:
+            return False
+        self.rev += 1 if self.rev % 2 else 2
+        return True
+
+    def take(self, o: dict[str, Any]) -> bool:
+        """The Switch's copy. True when it is newer and was taken."""
+        if int(o.get("rev", 0)) <= self.rev:
+            return False
+        self._set(o, o["rev"])
+        return True
+
+    def answer(self, theirs: int, token: str, now: float) -> str | None:
+        """What to answer when the Switch says which number it has. At most once a second."""
+        if theirs == self.rev or 0 <= now - self.answered < 1:
+            return None
+        self.answered = now
+        if theirs > self.rev:
+            return f"LNWANT\ntoken={token}\n"
+        v = self.values
+        return (f"LNCHOICE\ntoken={token}\nrev={self.rev:x}\ngoal={v['goal']:x}\nonly={v['only']:x}\n"
+                f"kinds={v['kinds']:x}\nskips={','.join(v['skips'])}\n")
+
+    def json(self) -> dict[str, Any]:
+        return {"rev": self.rev, **self.values}
+
+
 class AppState:
     """Thread-safe container for TOTK items, active save state, notes/sharing, and UDP telemetry."""
 
@@ -241,6 +303,7 @@ class AppState:
         self.autobuilds: list[dict[str, Any]] = _read_json_list(AUTOBUILDS_PATH)
         self.photos: list[dict[str, Any]] = _read_json_list(PHOTOS_PATH)
         self.live_flags: dict[str, Any] = _read_json_dict(LIVE_FLAGS_PATH)
+        self.choice = Choice(_read_json_dict(CHOICE_PATH))
         self.token, self.sessions = _load_auth()
         self.pair_code: str | None = None
         self.pair_code_expires: float = 0.0
@@ -923,8 +986,17 @@ def udp_listener(udp_port: int) -> None:
                         str(payload.get("hex") or ""),
                         int(payload.get("bits") or 0),
                     )
+                elif payload.get("type") == "choice":
+                    with STATE.lock:
+                        if STATE.choice.take(payload):
+                            _write_json_list(CHOICE_PATH, STATE.choice.json())
                 else:
                     STATE.update_live(payload, from_udp=True)
+                    if "ch" in payload:
+                        with STATE.lock:
+                            answer = STATE.choice.answer(int(payload["ch"]), STATE.token, time.time())
+                        if answer:
+                            sock.sendto(answer.encode("utf-8"), addr)
         except Exception:
             continue
 
@@ -1173,11 +1245,17 @@ class NotesHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._send_json(200, STATE.get_state())
             return
+        if path == "/api/choice":
+            with STATE.lock:
+                chosen = STATE.choice.json()
+            self._send_json(200, chosen)
+            return
         if path == "/api/live":
             with STATE.lock:
                 live = dict(STATE.live)
                 live["save_ts"] = STATE.last_sync.get("timestamp")
                 live["sharing_rev"] = STATE.sharing_rev
+                live["choice_rev"] = STATE.choice.rev
                 rem = STATE.switch_pair_expires - time.time()
                 live["pair_window_sec"] = int(math.ceil(rem)) if rem > 0 else 0
             self._send_json(200, live)
@@ -1408,6 +1486,17 @@ class NotesHandler(BaseHTTPRequestHandler):
                 self._send_json(200, state)
             except (save_parser.SaveError, *ftplib.all_errors, OSError) as exc:
                 self._send_json(502, {"error": f"Switch 2 FTP sync failed: {exc}"})
+            return
+
+        if path == "/api/choice":
+            try:
+                with STATE.lock:
+                    if STATE.choice.change(json.loads(body.decode("utf-8"))):
+                        _write_json_list(CHOICE_PATH, STATE.choice.json())
+                    chosen = STATE.choice.json()
+                self._send_json(200, chosen)
+            except (ValueError, TypeError, AttributeError):
+                self._send_json(400, {"error": "Invalid choice"})
             return
 
         if path == "/api/live":

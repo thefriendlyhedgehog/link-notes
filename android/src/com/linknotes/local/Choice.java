@@ -1,0 +1,94 @@
+package com.linknotes.local;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * What the player follows, shared with the overlay on the Switch (LnChoicePacket in bridge/overlay_link.h).
+ * Every change gets a higher number, even ones from here and odd ones from the Switch: the newest counts on both.
+ * Same rules as class Choice in server/server.py.
+ */
+final class Choice {
+    static final int MAX_SKIPS = 64;
+    private static final long U32 = 0xFFFFFFFFL;
+
+    private long rev, goal, only, kinds = 127;
+    private List<String> skips = new ArrayList<>();
+    private long answeredMs;
+
+    static Choice from(JSONObject o) {
+        Choice c = new Choice();
+        try {
+            if (o != null) c.set(o, o.optLong("rev", 0));
+        } catch (JSONException ignored) {}
+        return c;
+    }
+
+    /** Takes the fields that `o` has. Nothing changes when one of them makes no sense. */
+    private void set(JSONObject o, long newRev) throws JSONException {
+        long g = number(o, "goal", goal, U32), n = number(o, "only", only, 7), k = number(o, "kinds", kinds, 127);
+        List<String> s = skips;
+        if (o.has("skips")) {
+            JSONArray a = o.getJSONArray("skips");
+            s = new ArrayList<>();
+            for (int i = Math.max(0, a.length() - MAX_SKIPS); i < a.length(); i++) {
+                String key = a.getString(i);
+                if (!key.matches("[0-9a-f]{16}")) throw new JSONException("not a key");
+                s.add(key);
+            }
+        }
+        if (newRev < 0 || newRev > U32) throw new JSONException("bad number");
+        rev = newRev;
+        goal = g;
+        only = n;
+        kinds = k;
+        skips = s;
+    }
+
+    private static long number(JSONObject o, String key, long old, long max) throws JSONException {
+        if (!o.has(key)) return old;
+        long v = o.getLong(key);
+        if (v < 0 || v > max) throw new JSONException("bad " + key);
+        return v;
+    }
+
+    /** A change made in the app. */
+    boolean change(JSONObject o) throws JSONException {
+        String before = body();
+        set(o, rev);
+        if (before.equals(body())) return false;
+        rev += rev % 2 == 0 ? 2 : 1;
+        return true;
+    }
+
+    /** The Switch's copy. True when it is newer and was taken. */
+    boolean take(JSONObject o) throws JSONException {
+        long theirs = o.optLong("rev", 0);
+        if (theirs <= rev) return false;
+        set(o, theirs);
+        return true;
+    }
+
+    /** What to answer when the Switch says which number it has, or null. At most once a second. */
+    String answer(long theirs, String token, long nowMs) {
+        if (theirs == rev || nowMs - answeredMs < 1000) return null;
+        answeredMs = nowMs;
+        if (theirs > rev) return "LNWANT\ntoken=" + token + "\n";
+        return "LNCHOICE\ntoken=" + token + "\nrev=" + Long.toHexString(rev) + "\n" + body();
+    }
+
+    private String body() {
+        return "goal=" + Long.toHexString(goal) + "\nonly=" + Long.toHexString(only) + "\nkinds=" + Long.toHexString(kinds)
+                + "\nskips=" + String.join(",", skips) + "\n";
+    }
+
+    long rev() { return rev; }
+
+    JSONObject json() throws JSONException {
+        return new JSONObject().put("rev", rev).put("goal", goal).put("only", only).put("kinds", kinds).put("skips", new JSONArray(skips));
+    }
+}

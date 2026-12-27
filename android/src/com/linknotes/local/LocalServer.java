@@ -87,6 +87,7 @@ public final class LocalServer {
     private int pairAttempts = 0;
     private volatile long switchPairExpiresMs = 0;
     private int sharingRev = 1;
+    private Choice choice = new Choice(); // guarded by lock
 
     private volatile boolean running = false;
     private ServerSocket httpSocket;
@@ -146,6 +147,8 @@ public final class LocalServer {
             itembox = readJsonArrayFile(new File(dataDir, "itembox.json"));
             autobuilds = readJsonArrayFile(new File(dataDir, "autobuilds.json"));
             photos = readJsonArrayFile(new File(dataDir, "photos.json"));
+            File chosen = new File(dataDir, "choice.json");
+            if (chosen.isFile()) choice = Choice.from(new JSONObject(new String(readFileBytes(chosen), StandardCharsets.UTF_8)));
 
             live.put("active", false);
             live.put("x", 0.0);
@@ -279,7 +282,21 @@ public final class LocalServer {
                     }
                     if (!constantTimeEq(tok, bridgeToken)) continue;
                     if (switchPairExpiresMs > 0) switchPairExpiresMs = 0;
+                    if ("choice".equals(ptype)) {
+                        synchronized (lock) {
+                            if (choice.take(obj)) saveChoice();
+                        }
+                        continue;
+                    }
                     updateLive(obj, true);
+                    if (obj.has("ch")) {
+                        String answer;
+                        synchronized (lock) { answer = choice.answer(obj.getLong("ch"), bridgeToken, System.currentTimeMillis()); }
+                        if (answer != null) {
+                            byte[] ab = answer.getBytes(StandardCharsets.UTF_8);
+                            udpSocket.send(new DatagramPacket(ab, ab.length, pkt.getSocketAddress()));
+                        }
+                    }
                 } catch (Exception ignored) {}
             }
         }
@@ -424,10 +441,17 @@ public final class LocalServer {
                     lv = new JSONObject(live.toString());
                     lv.put("save_ts", lastSync.opt("timestamp"));
                     lv.put("sharing_rev", sharingRev);
+                    lv.put("choice_rev", choice.rev());
                     long remMs = switchPairExpiresMs - System.currentTimeMillis();
                     lv.put("pair_window_sec", remMs > 0 ? (int) ((remMs + 999) / 1000) : 0);
                 }
                 sendJson(out, 200, lv.toString());
+                return;
+            }
+            if ("/api/choice".equals(path)) {
+                String json;
+                synchronized (lock) { json = choice.json().toString(); }
+                sendJson(out, 200, json);
                 return;
             }
             if ("/api/notes".equals(path)) {
@@ -610,6 +634,21 @@ public final class LocalServer {
             JSONObject payload = body.length > 0 ? new JSONObject(new String(body, StandardCharsets.UTF_8)) : new JSONObject();
             JSONObject lv = updateLive(payload, false);
             sendJson(out, 200, lv.toString());
+            return;
+        }
+
+        if ("/api/choice".equals(path)) {
+            String json;
+            try {
+                synchronized (lock) {
+                    if (choice.change(new JSONObject(new String(body, StandardCharsets.UTF_8)))) saveChoice();
+                    json = choice.json().toString();
+                }
+            } catch (org.json.JSONException e) {
+                sendJson(out, 400, "{\"error\":\"Invalid choice\"}");
+                return;
+            }
+            sendJson(out, 200, json);
             return;
         }
 
@@ -873,6 +912,10 @@ public final class LocalServer {
             return;
         }
         sendJson(out, 404, "{\"error\":\"Not found\"}");
+    }
+
+    private void saveChoice() throws Exception {
+        writeFileBytes(new File(dataDir, "choice.json"), choice.json().toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private JSONObject updateLive(JSONObject payload, boolean fromUdp) throws Exception {

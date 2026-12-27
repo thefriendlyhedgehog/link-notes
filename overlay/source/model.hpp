@@ -12,6 +12,7 @@
 
 #include "chests.hpp"
 #include "chests_bin.h"
+#include "choice.hpp"
 #include "koroks.hpp"
 #include "koroks_bin.h"
 #include "quests.hpp"
@@ -41,6 +42,7 @@ public:
     koroks::Guide korokGuide;
     std::vector<uint16_t> koroksLeft;  // not found yet
     u64 korokFoundAt = 0;              // ms, 0 = none since the start
+    void (*onChoice)(const LnChoicePacket &) = nullptr; // the bridge told which choices it has
 
     void init() {
         haveTable = table.load(chests_bin, chests_bin_size) && questTable.load(quests_bin, quests_bin_size) &&
@@ -83,11 +85,19 @@ public:
     // Called every frame; the state file is only looked at every 2 seconds.
     void poll() {
         const u64 now = armTicksToNs(armGetSystemTick()) / 1000000ULL;
-        static union { LnPosPacket p; LnLivePacket l; LnQuestPacket q; LnKorokPacket k; } in;
+        static union { LnPosPacket p; LnLivePacket l; LnQuestPacket q; LnKorokPacket k; LnChoicePacket c; } in;
         const LnPosPacket &p = in.p;
         for (int i = 0; m_fd >= 0 && i < 64; i++) {
-            const ssize_t n = recv(m_fd, &in, sizeof(in), 0);
+            sockaddr_in from{};
+            socklen_t size = sizeof(from);
+            const ssize_t n = recvfrom(m_fd, &in, sizeof(in), 0, reinterpret_cast<sockaddr *>(&from), &size);
             if (n < 0) break;
+            if (ln_choice_ok(&in.c, n)) {
+                m_bridge = from;
+                m_cookie = in.c.cookie;
+                if (onChoice) onChoice(in.c);
+                continue;
+            }
             if (n == sizeof(in.l) && haveState && in.l.magic == LN_LIVE_MAGIC) takeLive(in.l, now);
             if (n == sizeof(in.k) && haveState) takeKoroks(in.k, now);
             if (haveQuests && questState.apply(questTable, in.q, size_t(n))) questChanges++;
@@ -105,6 +115,14 @@ public:
             m_lastState = now;
             readState();
         }
+    }
+
+    // Gives the bridge the newest choices, once it was heard.
+    void send(const choice::Shared &shared) {
+        if (m_fd < 0 || !m_cookie) return;
+        LnChoicePacket p;
+        const size_t size = shared.pack(p, m_cookie);
+        sendto(m_fd, &p, size, 0, reinterpret_cast<const sockaddr *>(&m_bridge), sizeof(m_bridge));
     }
 
     // Nothing was picked by hand any more.
@@ -193,6 +211,8 @@ private:
 
     Result m_socketRc = -1;
     int m_fd = -1;
+    sockaddr_in m_bridge{};
+    uint32_t m_cookie = 0;
     bool m_haveLive = false, m_haveKoroks = false;
     u64 m_lastPos = 0, m_lastState = 0;
 };

@@ -72,8 +72,9 @@ std::string stepText(const quests::Quest &q) {
 // What to do there: the person or place to visit and when, or who starts the quest.
 std::string spotText(const quests::Quest &q, const quests::Spot &spot) {
     const quests::Table &t = g_model.questTable;
-    if (g_model.questState.status(q) == quests::CanStart) return q.who ? std::string("Starts with ") + t.text(q.who) : "Starts here";
-    if (!spot.part) return stepText(q);
+    const std::string when = spot.at->when ? std::string(", ") + t.text(spot.at->when) : ""; // someone who is only there at times
+    if (g_model.questState.status(q) == quests::CanStart) return (q.who ? std::string("Starts with ") + t.text(q.who) : "Starts here") + when;
+    if (!spot.part) return spot.at->name ? t.text(spot.at->name) + when : stepText(q);
     std::string s = t.text(spot.part->name);
     if (spot.own >= 0) return s + ": " + g_model.questName(spot.own);
     if (spot.part->when) s += std::string(", ") + t.text(spot.part->when);
@@ -83,6 +84,19 @@ std::string spotText(const quests::Quest &q, const quests::Spot &spot) {
 chests::Vec3 at(const koroks::Korok &k) { return {k.x, k.y, k.z}; }
 
 int layerFilter() { return g_settings.onlyLayer ? g_model.layer : -1; }
+
+// The bridge's copy of the choices: use it when the phone app changed them since, or give it ours.
+void lookAtChoice(const LnChoicePacket &p) {
+    choice::Choices c;
+    switch (g_settings.shared.look(p, c)) {
+    case choice::Shared::Take:
+        if (c.goal != g_settings.goal || c.only != uint32_t(g_settings.only)) g_model.unpin();
+        g_settings.take(c);
+        break;
+    case choice::Shared::Send: g_model.send(g_settings.shared); break;
+    default: break;
+    }
+}
 
 // Runs its callback about three times a second, and at once on the first call.
 class Every {
@@ -354,6 +368,7 @@ private:
             lead(p, to);
             p.height = questHeight(*m_spot.at);
             p.extra = spotText(q, m_spot);
+            p.extra = p.extra.substr(0, p.extra.find(';')); // the hours; the quest's page says where else
             if (!g_model.live) p.extra = "Position not live";
             else if (m_spot.at->layer != g_model.layer) p.extra = std::string("It's ") + LayerPhrase[m_spot.at->layer];
             else if (height && chests::across(g_model.pos, to) < 10.f && std::fabs(to.y - g_model.pos.y) >= 10.f)
@@ -1088,7 +1103,8 @@ class ChestOverlay : public tsl::Overlay {
 public:
     void initServices() override {
         g_settings.load();
-        g_settings.loadSkips();
+        g_settings.onShared = [] { g_model.send(g_settings.shared); };
+        g_model.onChoice = lookAtChoice;
         g_model.init();
     }
     void exitServices() override { g_model.exit(); }
