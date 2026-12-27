@@ -1061,6 +1061,8 @@ public:
             m_quests->setValue(std::to_string(std::count_if(all.begin(), all.end(), [](const quests::Quest &q) {
                 return g_model.questState.status(q) == quests::UnderWay;
             })) + " under way");
+        } else if (g_model.haveState) {
+            m_quests->setValue("needs matching bridge"); // built from another quest list than the overlay
         }
         for (int k = 0; g_model.haveState && k < chests::KindCount; k++) m_sections[k]->setValue(std::to_string(g_model.openOf[k].size()) + " left");
         if (g_model.haveState) m_koroks->setValue(std::to_string(g_model.koroksLeft.size()) + " left");
