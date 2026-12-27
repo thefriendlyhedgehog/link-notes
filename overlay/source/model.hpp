@@ -24,6 +24,7 @@ public:
     chests::Vec3 pos, front;
     chests::Guide guide;
     int layer = LnLayer_Surface;
+    struct { uint64_t key = 0; std::string name; } target; // what the GPS led to last, see quests::Skips
     bool haveTable = false, haveState = false, live = false;
     std::vector<uint16_t> later;       // the ones a quest has yet to make appear
     int justOpened = -1;

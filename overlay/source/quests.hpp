@@ -222,19 +222,45 @@ private:
     const Place *m_last = nullptr;
 };
 
+// Targets the player skipped: a chest by its guid, a quest's place by placeKey().
+class Skips {
+public:
+    static constexpr size_t Max = 64; // then the oldest one comes back
+
+    bool has(uint64_t key) const { return std::find(m_keys.begin(), m_keys.end(), key) != m_keys.end(); }
+    void add(uint64_t key) {
+        if (!key || has(key)) return;
+        if (m_keys.size() == Max) m_keys.erase(m_keys.begin());
+        m_keys.push_back(key);
+    }
+    void drop(uint64_t key) { std::erase(m_keys, key); }
+    void dropQuest(uint32_t flag) { std::erase_if(m_keys, [flag](uint64_t k) { return uint32_t(k >> 32) == flag; }); }
+    void clear() { m_keys.clear(); }
+    const std::vector<uint64_t> &keys() const { return m_keys; }
+
+private:
+    std::vector<uint64_t> m_keys;
+};
+
+// Stands for one place of a quest on the step it is on now: a skipped place counts again on the next step.
+inline uint64_t placeKey(const Table &t, const State &s, const Quest &q, const Place &p) {
+    const uint32_t step = s.now(q), flag = t.flags[q.flag];
+    return uint64_t(flag) << 32 | ln_fnv(ln_fnv(LN_FNV_START, &step, 4), &p, 12); // its x, y, z
+}
+
 // All places the quests under way lead to, with the quest each belongs to. layer < 0 means any layer.
 struct Leads {
     std::vector<Spot> spots;
     std::vector<int> quest; // index into Table::all
 
-    void find(const Table &t, const State &s, int layer) {
+    void find(const Table &t, const State &s, int layer, const Skips &skips) {
         spots.clear();
         quest.clear();
         for (size_t i = 0; i < t.all.size(); i++) {
             if (s.status(t.all[i]) != UnderWay) continue;
             for (const Spot &p : s.spots(t, t.all[i])) {
                 // A part that is a quest under way is listed as that quest.
-                if (p.own >= 0 || (layer >= 0 && p.at->layer != layer)) continue;
+                if (p.own >= 0 || (layer >= 0 && p.at->layer != layer) || skips.has(placeKey(t, s, t.all[i], *p.at))) continue;
                 spots.push_back(p);
                 quest.push_back(int(i));
             }

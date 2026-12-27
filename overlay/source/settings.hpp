@@ -2,10 +2,11 @@
 #pragma once
 #include <tesla.hpp>
 
+#include <cstdio>
 #include <cstdlib>
 
 #include "arrow.hpp"
-#include "chests.hpp"
+#include "quests.hpp"
 
 struct Settings {
     enum Corner { TopRight, BottomRight, TopLeft, BottomLeft, CornerCount };
@@ -54,7 +55,26 @@ struct Settings {
         set("goal", std::to_string(goal));
     }
 
+    // Skipped targets, in a file of their own.
+    quests::Skips skips;
+    void loadSkips() {
+        FILE *f = std::fopen(SkipFile, "rb");
+        if (!f) return;
+        uint64_t keys[quests::Skips::Max];
+        const size_t n = std::fread(keys, sizeof(keys[0]), quests::Skips::Max, f);
+        std::fclose(f);
+        for (size_t i = 0; i < n; i++) skips.add(keys[i]);
+    }
+    void saveSkips() const {
+        ult::createDirectory("sdmc:/config/nearest-chests/");
+        FILE *f = std::fopen(SkipFile, "wb");
+        if (!f) return;
+        std::fwrite(skips.keys().data(), sizeof(uint64_t), skips.keys().size(), f);
+        std::fclose(f);
+    }
+
 private:
+    static constexpr const char *SkipFile = "sdmc:/config/nearest-chests/skipped.bin";
     static constexpr const char *File = "sdmc:/config/nearest-chests/config.ini";
     static constexpr const char *Section = "nearest-chests";
     static int number(const char *key, int count) { // 0 when missing or out of range

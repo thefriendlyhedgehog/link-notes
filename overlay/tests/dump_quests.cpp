@@ -60,17 +60,39 @@ int main(int argc, char **argv) {
     }
     // Leads: every place of every quest under way, once.
     quests::Leads leads, layers[3];
-    leads.find(t, s, -1);
+    leads.find(t, s, -1, {});
     size_t want = 0, split = 0;
     for (const quests::Quest &q : t.all)
         if (s.status(q) == quests::UnderWay)
             for (const quests::Spot &p : s.spots(t, q)) want += p.own < 0;
     for (int l = 0; l < 3; l++) {
-        layers[l].find(t, s, l);
+        layers[l].find(t, s, l, {});
         split += layers[l].spots.size();
         for (const quests::Spot &p : layers[l].spots) assert(p.at->layer == l);
     }
     assert(leads.spots.size() == want && split == want && leads.quest.size() == want);
+    // Skipping leaves out that place and nothing else, and ends when the quest moves on.
+    if (!leads.spots.empty()) {
+        const quests::Quest &q = t.all[leads.quest[0]];
+        const quests::Place &p = *leads.spots[0].at;
+        const uint64_t key = quests::placeKey(t, s, q, p);
+        size_t same = 0;
+        for (size_t i = 0; i < want; i++) same += leads.quest[i] == leads.quest[0] && quests::placeKey(t, s, q, *leads.spots[i].at) == key;
+        quests::Skips skips;
+        skips.add(key), skips.add(key), skips.add(0), skips.add(77);
+        assert(skips.keys().size() == 2 && same >= 1);
+        quests::Leads less;
+        less.find(t, s, -1, skips);
+        assert(less.spots.size() == want - same);
+        quests::State next = s;
+        next.value[q.flag]++;
+        assert(quests::placeKey(t, next, q, p) != key);
+        skips.dropQuest(t.flags[q.flag]);
+        assert(skips.keys() == std::vector<uint64_t>{77});
+        skips.drop(77);
+        for (uint64_t i = 1; i <= quests::Skips::Max + 1; i++) skips.add(i);
+        assert(skips.keys().size() == quests::Skips::Max && !skips.has(1) && skips.has(quests::Skips::Max + 1));
+    }
     const auto on = chests::detectMods(ct, cs);
     static const char *const status[] = {"absent", "waiting", "ready", "started", "done"};
     for (const quests::Quest &q : t.all) {

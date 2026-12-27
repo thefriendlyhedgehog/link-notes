@@ -116,6 +116,31 @@ tsl::elm::Element *paragraph(std::vector<std::string> lines) {
     }
 
 // The GPS panel. The game keeps the buttons; the Ultrahand combo comes back to the list.
+class GpsGui;
+void startGps();
+
+// Menu row that skips what the GPS led to last and goes on to the next.
+class SkipRow {
+public:
+    explicit SkipRow(tsl::elm::List *list) : m_item(new tsl::elm::ListItem("-")) {
+        m_item->setClickListener([](u64 keys) {
+            if (!(keys & HidNpadButton_A) || !ready()) return false;
+            g_settings.skips.add(g_model.target.key);
+            g_settings.saveSkips();
+            g_model.guide.unpin();
+            startGps();
+            return true;
+        });
+        list->addItem(m_item);
+        refresh();
+    }
+    void refresh() { m_item->setText(ready() ? "Skip: " + g_model.target.name : "Nothing to skip yet"); }
+
+private:
+    static bool ready() { return g_model.target.key && !g_settings.skips.has(g_model.target.key); }
+    tsl::elm::ListItem *m_item;
+};
+
 class GpsGui : public tsl::Gui {
 public:
     GpsGui() {
@@ -158,12 +183,22 @@ public:
         if (m_quest >= 0) {
             m_target = m_door = -1;
             questStop(now);
+            remember();
             return;
         }
         noteStep(now);
-        m_target = g_model.havePos() ? g_model.guide.pick(g_model.table, g_model.openOf[g_settings.chestKind()], g_model.pos, layerFilter()) : -1;
+        const std::vector<uint16_t> &open = g_model.openOf[g_settings.chestKind()];
+        if (g_settings.skips.keys().empty()) {
+            m_target = g_model.havePos() ? g_model.guide.pick(g_model.table, open, g_model.pos, layerFilter()) : -1;
+        } else {
+            m_wanted.clear();
+            for (uint16_t i : open)
+                if (!g_settings.skips.has(g_model.table.all[i].guid)) m_wanted.push_back(i);
+            m_target = g_model.havePos() ? g_model.guide.pick(g_model.table, m_wanted, g_model.pos, layerFilter()) : -1;
+        }
         if (g_settings.only == Settings::Anything && g_model.havePos() && !(m_target >= 0 && g_model.guide.pinned())) closest();
         m_door = m_target >= 0 ? m_way.step(g_model.table, m_target, g_model.pos) : -1;
+        remember();
     }
 
     bool handleInput(u64 keysDown, u64 keysHeld, const HidTouchState &, HidAnalogStickState, HidAnalogStickState) override {
@@ -210,12 +245,28 @@ private:
         noteStep(now);
         if (m_changes != g_model.questChanges) {
             m_changes = g_model.questChanges;
-            m_spots = g_model.questState.spots(g_model.questTable, g_model.questTable.all[m_quest]);
+            const quests::Quest &q = g_model.questTable.all[m_quest];
+            m_spots = g_model.questState.spots(g_model.questTable, q);
+            m_skipped = std::erase_if(m_spots, [&](const quests::Spot &s) {
+                return g_settings.skips.has(quests::placeKey(g_model.questTable, g_model.questState, q, *s.at));
+            }) > 0;
         }
         watch(m_quest);
         const quests::Spot *s = g_model.havePos() ? m_questGuide.pick(m_spots, g_model.pos) : nullptr;
         m_haveSpot = s != nullptr;
         if (s) m_spot = *s;
+    }
+
+    // Tells the menu what the panel leads to, so that it can be skipped there.
+    void remember() const {
+        const quests::Table &t = g_model.questTable;
+        const uint64_t key = m_quest >= 0 ? (m_haveSpot ? quests::placeKey(t, g_model.questState, t.all[m_quest], *m_spot.at) : 0)
+                             : m_target >= 0 ? g_model.table.all[m_target].guid : 0;
+        if (key == g_model.target.key) return;
+        g_model.target.key = key;
+        if (!key) return;
+        if (m_quest < 0) g_model.target.name = g_model.table.text(g_model.table.all[m_target].name);
+        else g_model.target.name = m_spot.part ? t.text(m_spot.part->name) : g_model.questName(m_quest);
     }
 
     // Remembers the quest on the panel and its step, to tell when it moves on.
@@ -240,7 +291,7 @@ private:
         if (m_changes != g_model.questChanges || m_leadsLayer != layer) {
             m_changes = g_model.questChanges;
             m_leadsLayer = layer;
-            m_leads.find(g_model.questTable, g_model.questState, layer);
+            m_leads.find(g_model.questTable, g_model.questState, layer, g_settings.skips);
         }
         const quests::Spot *s = m_questGuide.pick(m_leads.spots, g_model.pos);
         const float none = quests::Closest::Nowhere;
@@ -268,7 +319,7 @@ private:
         if (!g_model.haveQuests || !g_model.havePos()) {
             p.extra = g_model.haveState && !g_model.haveQuests ? "Save your game once to start" : g_model.status();
         } else if (!m_haveSpot) {
-            p.extra = status == quests::UnderWay ? "No fixed place for this step" : status == quests::CanStart ? "Where it starts isn't known" : stepText(q);
+            p.extra = m_skipped ? "Skipped for now" : status == quests::UnderWay ? "No fixed place for this step" : status == quests::CanStart ? "Where it starts isn't known" : stepText(q);
         } else {
             const chests::Vec3 to = at(*m_spot.at);
             const bool height = to.y != 0;
@@ -299,6 +350,7 @@ private:
         }
         if (m_target < 0) {
             p.name = g_model.haveState && g_model.havePos() ? g_settings.only == Settings::Anything ? std::string("Nothing left to find here") : std::string("No ") + Sections[g_settings.chestKind()].many + " left here" : g_model.status();
+            if (g_model.haveState && g_model.havePos() && !g_settings.skips.keys().empty()) p.extra = "Skipped ones can be brought back";
             return p;
         }
         const chests::Chest &c = g_model.table.all[m_target];
@@ -349,7 +401,8 @@ private:
     std::vector<quests::Spot> m_spots;
     quests::Guide m_questGuide;
     quests::Spot m_spot{};
-    bool m_haveSpot = false;
+    bool m_haveSpot = false, m_skipped = false;
+    std::vector<uint16_t> m_wanted; // chests that are not skipped
     unsigned m_changes = ~0u;
     quests::Leads m_leads;
     quests::Closest m_closest;
@@ -364,6 +417,8 @@ private:
     chests::Glide m_glide;
     Repaint m_repaint;
 };
+
+void startGps() { tsl::changeTo<GpsGui>(); }
 
 class SettingsGui : public tsl::Gui {
 public:
@@ -429,10 +484,15 @@ public:
             if (!(keys & HidNpadButton_A) || !isThere(index)) return false;
             follow(0, only); // one goal, one arrow
             g_model.guide.pin(index);
+            if (const uint64_t guid = g_model.table.all[index].guid; g_settings.skips.has(guid)) {
+                g_settings.skips.drop(guid);
+                g_settings.saveSkips();
+            }
             tsl::changeTo<GpsGui>();
             return true;
         });
         list->addItem(go);
+        m_skip = std::make_unique<SkipRow>(list);
         list->addItem(m_dist = new tsl::elm::ListItem("Distance"));
         list->addItem(m_dir = new tsl::elm::ListItem("Direction"));
         list->addItem(m_height = new tsl::elm::ListItem("Height"));
@@ -451,6 +511,7 @@ public:
         g_model.poll();
         if (!m_every.due()) return;
         const chests::Chest &c = g_model.table.all[m_index];
+        m_skip->refresh();
         const bool opened = g_model.haveState && g_model.state.isOpen(c.guid);
         m_dist->setValue(opened ? "Opened" : !isThere(m_index) ? "Not there yet" : meters(chests::across(g_model.pos, c)));
         m_dir->setValue(chests::compass(g_model.pos, c));
@@ -467,6 +528,7 @@ private:
 
     uint16_t m_index;
     int m_only;
+    std::unique_ptr<SkipRow> m_skip;
     tsl::elm::ListItem *m_dist = nullptr, *m_dir = nullptr, *m_height = nullptr, *m_in = nullptr;
     Every m_every;
 };
@@ -485,6 +547,10 @@ public:
         auto *go = new tsl::elm::ListItem("Follow with the GPS");
         go->setClickListener([flag = t.flags[q.flag]](u64 keys) {
             if (!(keys & HidNpadButton_A)) return false;
+            if (g_settings.goal != flag) {
+                g_settings.skips.dropQuest(flag);
+                g_settings.saveSkips();
+            }
             follow(flag);
             tsl::changeTo<GpsGui>();
             return true;
@@ -497,6 +563,7 @@ public:
             refresh();
             return true;
         });
+        m_skip = std::make_unique<SkipRow>(list);
         list->addItem(m_step = new tsl::elm::ListItem("Now"));
         size_t lines = 3;
         for (int i = 0; i < q.steps; i++) lines = std::max(lines, quests::wrap(t.text(t.steps[q.firstStep + i].help), Letters).size());
@@ -532,6 +599,7 @@ private:
         const quests::State &s = g_model.questState;
         const quests::Quest &q = t.all[m_index];
         const quests::Status status = s.status(q);
+        m_skip->refresh();
         m_stop->setText(followedQuest() == m_index ? "Stop following" : "Not followed");
         m_step->setValue(stepText(q));
         if (m_changes != g_model.questChanges) {
@@ -553,6 +621,7 @@ private:
 
     int m_index;
     tsl::elm::ListItem *m_stop = nullptr, *m_step = nullptr, *m_where = nullptr, *m_far = nullptr, *m_layer = nullptr;
+    std::unique_ptr<SkipRow> m_skip;
     std::vector<tsl::elm::ListItem *> m_parts;
     std::vector<std::string> m_help;
     std::vector<quests::Spot> m_spots;
@@ -650,11 +719,12 @@ public:
         const int layer = layerFilter();
         m_near.clear();
         if (g_model.havePos()) {
-            for (const chests::Hit &h : chests::nearest(g_model.table, g_model.open, g_model.pos, m_rows.size(), layer)) {
+            for (const chests::Hit &h : chests::nearest(g_model.table, g_model.open, g_model.pos, m_rows.size() + g_settings.skips.keys().size(), layer)) {
                 const chests::Chest &c = g_model.table.all[h.index];
+                if (g_settings.skips.has(c.guid)) continue;
                 m_near.push_back({false, h.index, h.dist, {c.x, c.y, c.z}, c.layer});
             }
-            m_leads.find(g_model.questTable, g_model.questState, layer);
+            m_leads.find(g_model.questTable, g_model.questState, layer, g_settings.skips);
             for (size_t i = 0; i < m_leads.spots.size(); i++) { // each quest once, at its closest place
                 const quests::Place &p = *m_leads.spots[i].at;
                 const Near n{true, m_leads.quest[i], quests::distance(g_model.pos, p), at(p), p.layer};
@@ -750,6 +820,7 @@ public:
             return true;
         });
         list->addItem(go);
+        m_skip = std::make_unique<SkipRow>(list);
         m_rows = std::make_unique<ChestRows>(list, m_kind, Rows);
         const std::vector<uint16_t> later = chests::ofKind(g_model.table, g_model.later, m_kind);
         if (!later.empty()) {
@@ -774,6 +845,7 @@ public:
         g_model.poll();
         if (!m_every.due()) return;
         m_count->setText(leftText(m_kind));
+        m_skip->refresh();
         m_rows->refresh();
     }
 
@@ -781,6 +853,7 @@ private:
     int m_kind;
     tsl::elm::CategoryHeader *m_count = nullptr;
     std::unique_ptr<ChestRows> m_rows;
+    std::unique_ptr<SkipRow> m_skip;
     Every m_every;
 };
 
@@ -791,6 +864,12 @@ public:
         auto *list = new tsl::elm::List();
         list->addItem(m_status = new tsl::elm::CategoryHeader(g_model.status()));
         list->addItem(m_gps = link("Start GPS", [] { g_model.guide.unpin(); tsl::changeTo<GpsGui>(); }));
+        m_skip = std::make_unique<SkipRow>(list);
+        list->addItem(m_back = link("Bring back skipped", [this] {
+            g_settings.skips.clear();
+            g_settings.saveSkips();
+            showGoal();
+        }));
         list->addItem(m_stop = link("-", [this] { follow(0); showGoal(); }));
         list->addItem(new tsl::elm::CategoryHeader("Find"));
         list->addItem(m_quests = link("Quests", [] { tsl::changeTo<QuestsGui>(); }));
@@ -821,6 +900,8 @@ public:
 
 private:
     void showGoal() {
+        m_skip->refresh();
+        m_back->setValue(std::to_string(g_settings.skips.keys().size()));
         const int quest = followedQuest();
         const bool any = g_settings.only == Settings::Anything;
         const auto &section = Sections[g_settings.chestKind()];
@@ -841,8 +922,9 @@ private:
     }
 
     tsl::elm::CategoryHeader *m_status = nullptr;
-    tsl::elm::ListItem *m_gps = nullptr, *m_stop = nullptr, *m_quests = nullptr, *m_sections[chests::KindCount] = {};
+    tsl::elm::ListItem *m_gps = nullptr, *m_stop = nullptr, *m_back = nullptr, *m_quests = nullptr, *m_sections[chests::KindCount] = {};
     std::unique_ptr<NearRows> m_rows;
+    std::unique_ptr<SkipRow> m_skip;
     Every m_every;
 };
 
@@ -850,6 +932,7 @@ class ChestOverlay : public tsl::Overlay {
 public:
     void initServices() override {
         g_settings.load();
+        g_settings.loadSkips();
         g_model.init();
     }
     void exitServices() override { g_model.exit(); }
