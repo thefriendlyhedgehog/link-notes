@@ -25,6 +25,7 @@ constexpr struct { const char *title, *one, *many; } Sections[] = {
     {"Old Maps", "Old Map", "Old Maps"},
     {"Sage's Wills", "Sage's Will", "Sage's Wills"},
     {"Other Chests", "other chest", "other chests"},
+    {"Addison Signs", "Addison sign", "Addison signs"},
 };
 static_assert(std::size(Sections) == chests::KindCount);
 constexpr const char *LayerName[] = {"Surface", "Sky", "Depths"};
@@ -399,7 +400,7 @@ private:
         p.small = tsl::gfx::Renderer::a(tsl::Color(0xB, 0xB, 0xB, 0xF)).rgba;
         p.accent = tsl::gfx::Renderer::a(g_model.live ? g_settings.arrowColor() : tsl::Color(0x9, 0x9, 0x9, 0xF)).rgba;
         const bool opened = g_model.justOpened >= 0 && now / 1000000ULL - g_model.justOpenedAt < 6000;
-        if (opened) p.hint = std::string("Opened: ") + g_model.table.text(g_model.table.all[g_model.justOpened].name);
+        if (opened) p.hint = std::string(g_model.table.kinds[g_model.justOpened] == chests::Addison ? "Done: " : "Opened: ") + g_model.table.text(g_model.table.all[g_model.justOpened].name);
         else if (g_model.korokFoundAt && now / 1000000ULL - g_model.korokFoundAt < 6000) p.hint = "Korok found";
         else if (m_steppedAt && now - m_steppedAt < 6'000'000'000ULL) p.hint = m_stepHint;
         else if (now - m_start < 8'000'000'000ULL) p.hint = "Ultrahand combo: back to the list";
@@ -597,7 +598,7 @@ public:
         const chests::Chest &c = g_model.table.all[m_index];
         m_skip->refresh();
         const bool opened = g_model.haveState && g_model.state.isOpen(c.guid);
-        m_dist->setValue(opened ? "Opened" : !isThere(m_index) ? "Not there yet" : meters(chests::across(g_model.pos, c)));
+        m_dist->setValue(opened ? (g_model.table.kinds[m_index] == chests::Addison ? "Done" : "Opened") : !isThere(m_index) ? "Not there yet" : meters(chests::across(g_model.pos, c)));
         m_dir->setValue(chests::compass(g_model.pos, c));
         m_height->setValue(heightText(c));
         if (m_in) {
@@ -781,7 +782,7 @@ private:
 };
 
 // The setting that leads to one section, or to every chest.
-int onlyKind(int kind) { return kind == chests::All ? int(Settings::AllChests) : kind; }
+int onlyKind(int kind) { return kind == chests::All ? int(Settings::AllChests) : kind == chests::Addison ? int(Settings::Addison) : kind; }
 
 // The GPS to one korok, also when it was skipped before.
 void guideToKorok(int index) {
@@ -1041,7 +1042,7 @@ public:
         list->addItem(new tsl::elm::CategoryHeader("Find"));
         list->addItem(m_quests = link("Quests", [] { tsl::changeTo<QuestsGui>(); }));
         list->addItem(m_koroks = link("Koroks", [] { tsl::changeTo<KoroksGui>(); }));
-        for (int k : {1, 2, 3, 4, 5, 0}) // all chests last
+        for (int k : {6, 1, 2, 3, 4, 5, 0}) // all chests last
             list->addItem(m_sections[k] = link(Sections[k].title, [k] { tsl::changeTo<SectionGui>(k); }));
         list->addItem(new tsl::elm::CategoryHeader("Closest to you"));
         m_rows = std::make_unique<NearRows>(list, NearRowCount);

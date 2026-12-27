@@ -3,8 +3,9 @@
 Leads you to the next step of a TOTK quest, or to the nearest unopened chests. No phone needed. Called Nearest Chests up to 0.4.7; the file is still `nearest-chests.ovl`.
 
 - **Quests** lists the quests under way and the 15 closest ones that can be started. Each has the step it is on, what to do now, where that is, and what is left when there are several things to do in any order.
-- **Start GPS** with nothing picked leads to whatever is closest: a step of a quest under way, a chest or a korok. The first screen lists the closest of them. *What to lead to* turns each kind on or off for this: quests, koroks and every section of chests.
+- **Start GPS** with nothing picked leads to whatever is closest: a step of a quest under way, a chest, a korok or one of Addison's signs. The first screen lists the closest of them. *What to lead to* turns each kind on or off for this: quests, koroks, Addison's signs and every section of chests.
 - **Koroks** lists the closest ones not found yet, hidden ones and the ones who want to reach a friend. A found korok leaves the list about a second later.
+- **Addison Signs** lists the closest signs still to hold up. A finished one leaves the list about a second later.
 - **Skip** in the menu leaves out what the GPS led to last and goes on to the next. A skipped quest place counts again on the quest's next step; *Bring back skipped* undoes all of them.
 - Chests are sorted into **Outfits, Weapons & Shields, Old Maps, Sage's Wills** and **Other Chests**, each with how many are left. *Follow the closest* leads from one to the next within that section only.
 - **Follow with the GPS** keeps leading to that quest until you stop it, also after a restart. It goes on to the next step about a second after the game does. Steps without a fixed place say so.

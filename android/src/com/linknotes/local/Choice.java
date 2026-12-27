@@ -16,21 +16,24 @@ final class Choice {
     static final int MAX_SKIPS = 64;
     private static final long U32 = 0xFFFFFFFFL;
 
-    private long rev, goal, only, kinds = 127;
+    private long rev, goal, only, kinds = 255;
     private List<String> skips = new ArrayList<>();
     private long answeredMs;
 
     static Choice from(JSONObject o) {
         Choice c = new Choice();
         try {
-            if (o != null) c.set(o, o.optLong("rev", 0));
+            if (o != null) {
+                c.set(o, o.optLong("rev", 0));
+                if (!o.has("v")) c.kinds |= 128; // from before Addison's signs had a switch: they start switched on
+            }
         } catch (JSONException ignored) {}
         return c;
     }
 
     /** Takes the fields that `o` has. Nothing changes when one of them makes no sense. */
     private void set(JSONObject o, long newRev) throws JSONException {
-        long g = number(o, "goal", goal, U32), n = number(o, "only", only, 7), k = number(o, "kinds", kinds, 127);
+        long g = number(o, "goal", goal, U32), n = number(o, "only", only, 8), k = number(o, "kinds", kinds, 255);
         List<String> s = skips;
         if (o.has("skips")) {
             JSONArray a = o.getJSONArray("skips");

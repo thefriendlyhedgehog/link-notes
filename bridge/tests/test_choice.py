@@ -102,9 +102,9 @@ def check(choice, tmp: Path) -> None:
         assert rev or got[0] == "0"
         assert not rev or got[:5] == [str(x) for x in (rev, goal, only, kinds, len(skips))] and got[7:] == [f"{k:016x}" for k in skips], got
 
-    same(0, 0, 0, 127, [])                                   # nothing chosen: nothing changes
+    same(0, 0, 0, 255, [])                                   # nothing chosen: nothing changes
     assert choice.change({"goal": 0xFEDCBA98}) and not choice.change({"goal": 0xFEDCBA98})
-    same(2, 0xFEDCBA98, 0, 127, [])                          # app to Switch
+    same(2, 0xFEDCBA98, 0, 255, [])                          # app to Switch
     big = 0xF123456789ABCDEF
     overlay(f"c 0 3 5 {big}")
     same(3, 0, 3, 5, [big])                                  # Switch to app
@@ -121,7 +121,7 @@ def check(choice, tmp: Path) -> None:
     bridge = game[0] = Program(str(tmp / "bridge"), TOKEN)
     same(8, 8, 0, 1, many)
     # Bad input is refused
-    for bad in ({"goal": -1}, {"only": 8}, {"kinds": 128}, {"skips": ["x"]}, {"skips": ["A" * 16]}, {"goal": 1 << 32}):
+    for bad in ({"goal": -1}, {"only": 9}, {"kinds": 256}, {"skips": ["x"]}, {"skips": ["A" * 16]}, {"goal": 1 << 32}):
         before = choice.json()
         try:
             choice.change(bad)

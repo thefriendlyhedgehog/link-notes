@@ -70,7 +70,7 @@
     { id: "vm_dep_03", name: "Construct Factory", layer: "depths", x: 869, z: 2174 },
   ];
 
-  const NEAR_TITLES = ["What's Closest", "Closest Outfits", "Closest Weapons & Shields", "Closest Old Maps", "Closest Sage's Wills", "Closest Other Chests", "Closest Chests", "Closest Koroks"];
+  const NEAR_TITLES = ["What's Closest", "Closest Outfits", "Closest Weapons & Shields", "Closest Old Maps", "Closest Sage's Wills", "Closest Other Chests", "Closest Chests", "Closest Koroks", "Closest Addison Signs"];
 
   const state = {
     items: [],
@@ -416,18 +416,20 @@
   const NEAR_KINDS = {
     quests: "Quests", koroks: "Koroks", outfits: "Outfits", weapons: "Weapons & Shields",
     old_map: "Old Maps", sages_will: "Sage's Wills", other: "Other Chests",
+    addison_sign: "Addison Signs",
   };
   function nearKind(item) {
     if (item.cat === "outfit_chest") return "outfits";
     if (item.cat === "treasure_chest") return item.internal?.startsWith("Weapon_") ? "weapons" : "other";
     if (item.cat === "hidden_korok" || item.cat === "carry_korok") return "koroks";
-    return item.cat === "old_map" || item.cat === "sages_will" ? item.cat : null;
+    return ["old_map", "sages_will", "addison_sign"].includes(item.cat) ? item.cat : null;
   }
   const nearOn = (kind) => !state.nearOff.has(kind);
-  // `only` of a goal, as in the overlay: 0 what is switched on, 1-5 one kind of chest, 6 all chests, 7 koroks.
+  // `only` of a goal, as in the overlay: 0 what is switched on, 1-5 one kind of chest, 6 all chests, 7 koroks,
+  // 8 Addison's signs.
   function nearWanted(only) {
-    const all = Object.keys(NEAR_KINDS), chests = all.slice(2);
-    return !only ? all.filter(nearOn) : only === 7 ? ["koroks"] : only === 6 ? chests : [chests[only - 1]];
+    const all = Object.keys(NEAR_KINDS), chests = all.slice(2, 7);
+    return !only ? all.filter(nearOn) : only === 8 ? ["addison_sign"] : only === 7 ? ["koroks"] : only === 6 ? chests : [chests[only - 1]];
   }
 
   function setNear(kind, on) {

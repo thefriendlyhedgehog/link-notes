@@ -23,7 +23,7 @@ struct Chest {
     Vec3 door[2];       // its entrances, all 0 = none known
     uint16_t firstBox, boxCount; // the space inside its cave, see Table::boxes
 };
-enum Kind : uint8_t { All, Outfit, Weapon, OldMap, SagesWill, Other, KindCount }; // sections of the list
+enum Kind : uint8_t { All, Outfit, Weapon, OldMap, SagesWill, Other, Addison, KindCount }; // sections of the list; All = every chest, without Addison's signs
 struct Mod { uint32_t name; uint16_t firstFlag, flagCount; };
 struct Need { uint32_t flag, values[7]; }; // the quest flag must have one of the values
 struct Box { int16_t from[3], to[3]; }; // in quarter metres
@@ -213,7 +213,7 @@ inline std::vector<uint16_t> ofKinds(const Table &t, const std::vector<uint16_t>
 inline std::vector<uint16_t> ofKind(const Table &t, const std::vector<uint16_t> &list, int kind) {
     std::vector<uint16_t> out;
     for (uint16_t i : list)
-        if (kind == All || t.kinds[i] == kind) out.push_back(i);
+        if (kind == All ? t.kinds[i] != Addison : t.kinds[i] == kind) out.push_back(i);
     return out;
 }
 

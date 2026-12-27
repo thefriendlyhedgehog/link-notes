@@ -5,7 +5,8 @@
   build_chests.py --flags-h bridge/build/mod_flags.h  mod flags the bridge looks for in the save
 
 The dataset has no general list of base-game chests. The base-game chests it does
-have are the ones holding Old Maps and Sage's Wills.
+have are the ones holding Old Maps and Sage's Wills. Addison's signs are in the table
+too: the game remembers a finished sign the same way as an opened chest.
 """
 from __future__ import annotations
 
@@ -17,8 +18,8 @@ from pathlib import Path
 DATA = Path(__file__).resolve().parents[2] / "server" / "data"
 CAVES = Path(__file__).resolve().parents[1] / "caves.json"  # the space inside caves, in quarter metres
 LAYERS = {"surface": 0, "sky": 1, "depths": 2}
-STOCK_CATS = ("old_map", "sages_will")
-KINDS = ("all", "outfit", "weapon", "old_map", "sages_will", "other")  # sections in the overlay, see chests::Kind
+STOCK_CATS = ("old_map", "sages_will", "addison_sign")
+KINDS = ("all", "outfit", "weapon", "old_map", "sages_will", "other", "addison_sign")  # sections in the overlay, see chests::Kind
 MAX_FLAGS = 64
 MAX_NEEDS = 8       # LN_MAX_NEEDS
 MAX_CHESTS = 1024   # LN_MAX_CHESTS

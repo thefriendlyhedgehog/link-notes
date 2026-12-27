@@ -915,7 +915,7 @@ public final class LocalServer {
     }
 
     private void saveChoice() throws Exception {
-        writeFileBytes(new File(dataDir, "choice.json"), choice.json().toString().getBytes(StandardCharsets.UTF_8));
+        writeFileBytes(new File(dataDir, "choice.json"), choice.json().put("v", 2).toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private JSONObject updateLive(JSONObject payload, boolean fromUdp) throws Exception {

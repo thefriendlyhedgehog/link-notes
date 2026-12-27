@@ -19,7 +19,7 @@ COMMON_S := $(S1_COMMON)/arch/aarch64_svc.S
 
 all: dist/subsdk2 dist/subsdk2-debug
 
-build/mod_flags.h: ../server/data/mods.json ../overlay/tools/build_chests.py
+build/mod_flags.h: ../server/data/mods.json ../server/data/items.json ../overlay/tools/build_chests.py
 	$(PYTHON) ../overlay/tools/build_chests.py --flags-h $@
 
 build/quest_flags.h: ../server/data/quests.json ../overlay/tools/build_quests.py

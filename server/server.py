@@ -214,15 +214,17 @@ class Choice:
     counts on both. Same rules as android/.../Choice.java."""
 
     MAX_SKIPS = 64
-    LIMITS = {"goal": 0xFFFFFFFF, "only": 7, "kinds": 127}
+    LIMITS = {"goal": 0xFFFFFFFF, "only": 8, "kinds": 255}
 
     def __init__(self, saved: Any = None) -> None:
         self.rev = 0
-        self.values: dict[str, Any] = {"goal": 0, "only": 0, "kinds": 127, "skips": []}
+        self.values: dict[str, Any] = {"goal": 0, "only": 0, "kinds": 255, "skips": []}
         self.answered = 0.0
         if isinstance(saved, dict):
             try:
                 self._set(saved, saved.get("rev", 0))
+                if "v" not in saved:  # from before Addison's signs had a switch: they start switched on
+                    self.values["kinds"] |= 128
             except (ValueError, TypeError):
                 pass
 
@@ -989,7 +991,7 @@ def udp_listener(udp_port: int) -> None:
                 elif payload.get("type") == "choice":
                     with STATE.lock:
                         if STATE.choice.take(payload):
-                            _write_json_list(CHOICE_PATH, STATE.choice.json())
+                            _write_json_list(CHOICE_PATH, {**STATE.choice.json(), "v": 2})
                 else:
                     STATE.update_live(payload, from_udp=True)
                     if "ch" in payload:
@@ -1492,7 +1494,7 @@ class NotesHandler(BaseHTTPRequestHandler):
             try:
                 with STATE.lock:
                     if STATE.choice.change(json.loads(body.decode("utf-8"))):
-                        _write_json_list(CHOICE_PATH, STATE.choice.json())
+                        _write_json_list(CHOICE_PATH, {**STATE.choice.json(), "v": 2})
                     chosen = STATE.choice.json()
                 self._send_json(200, chosen)
             except (ValueError, TypeError, AttributeError):

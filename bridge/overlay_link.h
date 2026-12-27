@@ -72,14 +72,14 @@ typedef struct {
     unsigned int cookie;
     unsigned int rev;   /* 0 = nothing was chosen yet */
     unsigned int goal;  /* flag of the quest to follow, 0 = none */
-    unsigned int only;  /* without a quest: 0 the closest of `kinds`, 1-5 one kind of chest, 6 all chests, 7 koroks */
-    unsigned int kinds; /* bits: quests, koroks, outfits, weapons, old maps, Sage's Wills, other chests */
+    unsigned int only;  /* without a quest: 0 the closest of `kinds`, 1-5 one kind of chest, 6 all chests, 7 koroks, 8 Addison's signs */
+    unsigned int kinds; /* bits: quests, koroks, outfits, weapons, old maps, Sage's Wills, other chests, Addison's signs */
     unsigned int count;
     unsigned int skip[LN_MAX_SKIPS][2]; /* 64-bit keys of skipped targets, high word first; the oldest one first */
 } LnChoicePacket;
 #define LN_CHOICE_SIZE(count) (28u + 8u * (count))
-#define LN_CHOICE_ONLYS 8u
-#define LN_CHOICE_KINDS 0x7fu
+#define LN_CHOICE_ONLYS 9u
+#define LN_CHOICE_KINDS 0xffu
 
 /* A whole packet with values that make sense. */
 static inline int ln_choice_ok(const LnChoicePacket *p, long long size) {
