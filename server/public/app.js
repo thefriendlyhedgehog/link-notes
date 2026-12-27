@@ -2289,8 +2289,8 @@
     });
 
     ["checklist-search", "checklist-cat", "checklist-layer", "checklist-status"].forEach((id) => {
+      // Not "change" too: it comes when a tap leaves the search box, and redrawing then loses the tap.
       $(id).addEventListener("input", renderChecklist);
-      $(id).addEventListener("change", renderChecklist);
     });
 
     const onboardModal = $("onboarding-modal");
