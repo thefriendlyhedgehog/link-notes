@@ -23,7 +23,7 @@ MAX_NEEDS = 8       # LN_MAX_NEEDS
 MAX_CHESTS = 1024   # LN_MAX_CHESTS
 
 HEADER = struct.Struct("<4sHHHHIHH")     # magic, chests, mods, flags, needs, string bytes, boxes, 0
-CHEST = struct.Struct("<Q3fIIBBBBI6fHH")   # guid, x, y, z, name, note, mod, layer, added, need (1 = first),
+CHEST = struct.Struct("<Q3fIIBBBBI6fHH")   # guid, x, y, z, name, note, mod, layer, added (base game: the mod that moves it), need (1 = first),
                                          # cave or temple name, two entrances (all 0 = none),
                                          # first box and number of boxes that fill its cave
 BOX = struct.Struct("<6h")               # x, y, z from and to, in quarter metres
@@ -40,6 +40,15 @@ def load(data: Path = DATA) -> tuple[list[dict], list[dict]]:
     index = {m["id"]: i for i, m in enumerate(mods)}
     chests = [{**c, "mod": 0} for c in stock if c["cat"] in STOCK_CATS]
     chests += [{**c, "mod": index[c["mod"]]} for c in overlay["items"]]
+    # Old maps and Sage's Wills that a mod put in another chest: a row of that mod with the new
+    # place, and the base-game row says which mod empties it (see chests::unopened).
+    by_id = {c["id"]: c for c in chests if c["mod"] == 0}
+    for m in overlay.get("moved", []):
+        old = by_id[m["id"]]
+        if old.get("moved_by"):
+            raise SystemExit(f"{m['id']}: two mods move it")
+        chests.append({**old, **m, "mod": index[m["mod"]]})
+        old["moved_by"] = index[m["mod"]]
     for c in chests:
         if c["rule"] != "guid":
             raise SystemExit(f"{c['id']}: rule {c['rule']!r} is not supported by the overlay")
@@ -109,7 +118,7 @@ def pack(mods: list[dict], chests: list[dict]) -> bytes:
         boxes += rows
     chest_rows = b"".join(
         CHEST.pack(int(c["guid"]), c["x"], c["y"], c["z"], text(c["name"]), text(c.get("note", "")),
-                   c["mod"], LAYERS[c["layer"]], 1 if c.get("added") else 0,
+                   c["mod"], LAYERS[c["layer"]], c.get("moved_by", 0) or (1 if c.get("added") else 0),
                    needs.index(need_row(c)) + 1 if c.get("need") else 0,
                    text((c.get("way") or {}).get("name", "")), *entrances(c),
                    *inside.get((c.get("way") or {}).get("name", ""), (0, 0)))

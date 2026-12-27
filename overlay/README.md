@@ -11,7 +11,7 @@ Lists the 15 nearest unopened chests in TOTK with name, distance and compass dir
 - Chests that only appear after a quest are kept apart under **Not there yet** until your story gets there, and the GPS skips them.
 - **Settings**: only the layer you are on or all layers (Sky, Surface, Depths), arrow turns with Link or north is up, the screen corner, and the arrow's style (Link, Zonai, Sheikah) and color. Saved in `SD:/config/nearest-chests/config.ini`.
 
-**Shown:** the mod chests in `server/data/mods.json`, for mods found in your save, plus the base-game chests that hold Old Maps and Sage's Wills. The dataset has no list of the other base-game chests.
+**Shown:** the mod chests in `server/data/mods.json`, for mods found in your save, plus the chests that hold Old Maps and Sage's Wills (at their new places when a mod in your save moved them). The dataset has no list of the other base-game chests.
 
 ## How it gets its data
 

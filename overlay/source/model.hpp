@@ -108,8 +108,9 @@ private:
         std::vector<uint16_t> fresh;
         if (!state.apply(table, l, fresh)) return;
         // One at a time is Link opening a chest; the first report after a save can bring several.
+        // `open` is still the list from before, so it has the name this save's mods give the chest.
         if (m_haveLive && fresh.size() == 1) {
-            justOpened = fresh[0];
+            justOpened = chests::rowFor(table, open, table.all[fresh[0]].guid);
             justOpenedAt = now;
         }
         if (state.changed || !m_haveLive) refresh();

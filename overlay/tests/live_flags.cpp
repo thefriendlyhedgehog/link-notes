@@ -99,6 +99,23 @@ int main(int, char **argv) {
     put(mgr, LN_KEYED_LIST, map(list.data(), list.size() * sizeof(list[0])));
     assert(s.apply(t, read(), fresh) && !s.changed);
 
+    // A refilled chest is announced with what the mod put in it, not as the base-game item.
+    const LnStateHeader head = s.head;
+    s.head.flag_count = 0;
+    for (uint32_t f : t.flags) s.head.flags[s.head.flag_count++] = f;
+    size_t two = 0;
+    for (uint16_t i = 0; i < t.all.size(); i++) {
+        if (t.all[i].mod) continue;
+        uint16_t mod = i;
+        while (++mod < t.all.size() && t.all[mod].guid != t.all[i].guid) {}
+        const std::vector<uint16_t> open = chests::unopened(t, s);
+        const int row = chests::rowFor(t, open, t.all[i].guid);
+        if (mod < t.all.size()) two++, assert(row == mod);
+        else assert(row == (t.all[i].added ? -1 : i));
+    }
+    assert(two);
+    s.head = head;
+
     // An older save was loaded.
     entry(t.all[cloth].guid).value = 0;
     fresh.clear();
