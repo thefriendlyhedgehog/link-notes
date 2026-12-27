@@ -234,6 +234,9 @@
 "CreateArmor": [
   "Search the Ancient Zora Waterworks for the Zora Greaves. The way in is from the reservoir east of Zora's Domain; once the water is drained, look for a hole at the bottom."
  ],
+"Know_FourStonePlates": [
+  "Read the slab on each of the four floating ring ruins around Kakariko Village, then tell Bugut in the village what they say. The notes beside a slab explain it."
+ ],
 "HuntSalmon": [
   "Look for Mei on the sky islands above Zora's Domain. She was last seen crossing the east bridge.",
   "You found Mei. Go back to Fronk in Zora's Domain.",
@@ -252,6 +255,22 @@
   "Ask Ivee, at the general store in Hateno Village, what she likes most.",
   "Tell Manny what Ivee wants.",
   "Bring Manny 10 hot-footed frogs. They live in wells and caves; one of the village's wells is full of them."
+ ],
+"HorseInnChallenge007": [
+  "Defeat the three giant monsters in the caves by Calora Lake, Corta Lake and Rodai Lake. Bring good weapons and arrows: aim for the eye.",
+  "1 of 3 done. Defeat the three giant monsters in the caves by Calora Lake, Corta Lake and Rodai Lake. Bring good weapons and arrows: aim for the eye.",
+  "2 of 3 done. Defeat the three giant monsters in the caves by Calora Lake, Corta Lake and Rodai Lake. Bring good weapons and arrows: aim for the eye.",
+  "All three are gone. Tell Kampo at Lakeside Stable.",
+  "Make room in your bag, then talk to Kampo for your reward."
+ ],
+"SaihateSubjugation": [
+  "Clear the three monster strongholds on Eventide Island.",
+  "1 of 3 done. Clear the three monster strongholds on Eventide Island.",
+  "2 of 3 done. Clear the three monster strongholds on Eventide Island.",
+  "All three strongholds are clear. Tell Sesami.",
+  "A pirate ship vanished behind the island. Look for a cave at the back of Eventide Island.",
+  "Defeat the pirates in the cave.",
+  "Tell Sesami that the hideout is clear."
  ],
 "HotSpringEgg": [
   "Look for Kima at the Goron Hot Springs. The secret spring is in a cave with a blocked entrance, so bring something that breaks rock."

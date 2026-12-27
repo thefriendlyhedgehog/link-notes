@@ -397,6 +397,7 @@ def quest_log(
 
     A quest that an installed mod renamed has that name here, as in the game."""
     on = [m["id"] for m in mods if m["detected"]]
+    flag_of = {q["id"]: q["flag"] for q in quests}
     total = 0
     started: list[dict[str, Any]] = []
     for q in quests:
@@ -416,13 +417,16 @@ def quest_log(
             {k: t[k] for k in ("x", "y", "z", "layer")}
             for t in q["steps"].get(str(now), []) if not ("off" in t and _holds(t["off"], table))
         ]
-        # Someone to visit one by one: who still needs it is where the quest leads.
-        people = q.get("people")
-        if people and not entry["done"] and 0 < entry["step"] <= people["steps"]:
-            entry["people"] = [{"name": p["name"], "when": p["when"], "done": bool(table.get(p["flag"]))} for p in people["who"]]
-            left = [p for p in people["who"] if not table.get(p["flag"])]
+        # Something to do one by one, in any order: what is left is where the quest leads.
+        parts = q.get("parts")
+        if parts and not entry["done"] and parts["first"] <= entry["step"] <= parts["last"]:
+            def is_done(p: dict[str, Any]) -> bool:
+                return table.get(flag_of[p["quest"]]) == QUEST_COMPLETE if "quest" in p else bool(table.get(p["flag"]))
+
+            entry["parts"] = [{"name": p["name"], "done": is_done(p)} for p in parts["all"]]
+            left = [p for p in parts["all"] if not is_done(p)]
             if left:
-                entry["at"] = [{k: p[k] for k in ("x", "y", "z", "layer", "name", "when")} for p in left]
+                entry["at"] = [{k: p[k] for k in ("x", "y", "z", "layer", "name", "when", "quest") if k in p} for p in left]
         started.append(entry)
     return {"total": total, "started": started}
 

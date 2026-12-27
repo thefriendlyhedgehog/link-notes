@@ -185,9 +185,14 @@
 
   // The places the current step of a quest leads to, nearest to Link first.
   function questPlaces(q) {
-    const places = q.at.map((t, i) => ({
+    // A part that is a quest of its own and under way leads to where that quest is now.
+    const spots = q.at.map((t) => {
+      const own = t.quest && startedQuests().find((x) => x.id === t.quest);
+      return own?.at.length ? { ...t, ...own.at[0], name: t.name, when: `Under way: ${own.name}` } : t;
+    });
+    const places = spots.map((t, i) => ({
       ...t, y: t.y || undefined, quest: q.id, id: `quest:${q.id}:${i}`, title: q.name, tag: QUEST_KINDS[q.kind],
-      body: [q.mod ? `From ${q.mod}.` : "", t.name ? `${t.name} still needs a visit. ${t.when}.` : q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
+      body: [q.mod ? `From ${q.mod}.` : "", t.name ? `Still to do: ${[t.name, t.when].filter(Boolean).join(". ")}.` : q.at.length > 1 ? `This step has ${q.at.length} places.` : ""].filter(Boolean).join(" "),
     }));
     return hasPosition() ? places.sort((a, b) => distance2D(state.player, a) - distance2D(state.player, b)) : places;
   }
@@ -238,8 +243,8 @@
       parent.appendChild(el);
       return el;
     };
-    // The game counts some steps more than once ("3 of 8 given"): those are one step here.
-    const same = (line) => line.replace(/^\d+ of \d+ given\. /, "");
+    // The game counts some steps more than once ("3 of 8 given", "1 of 3 done"): those are one step here.
+    const same = (line) => line.replace(/^\d+ of \d+ (given|done)\. /, "");
     const steps = []; // { from, to, text }, numbered as the game counts
     for (let n = 1; n <= q.of; n++) {
       const text = guide[n - 1] || "", last = steps[steps.length - 1];
@@ -266,16 +271,16 @@
       const buttons = add("quest-buttons", "", now);
       if (places.length) buttons.appendChild(smallButton("Map", () => showSpot(questPlaces(q)[0])));
       buttons.appendChild(followButton({ type: "quest", id: q.id }));
-      // Closest first, then the ones already visited.
+      // What is left, closest first, then what is done.
       for (const p of places.filter((x) => x.name)) {
-        const el = add("quest-person", "", now);
+        const el = add("quest-part-left", "", now);
         const who = add("check-info", "", el);
         add("quest-text", p.name, who);
         add("check-meta", [p.when, hasPosition() ? `${Math.round(distance2D(state.player, p))} m ${cardinalDir(bearingDeg(state.player, p))}` : ""].filter(Boolean).join(" • "), who);
         el.appendChild(smallButton("Map", () => showSpot(p)));
       }
-      const visited = (q.people || []).filter((x) => x.done).map((x) => x.name);
-      if (visited.length) add("quest-visited", `Already visited: ${visited.join(", ")}`, now);
+      const finished = (q.parts || []).filter((x) => x.done).map((x) => x.name);
+      if (finished.length) add("quest-finished", `Done: ${finished.join(", ")}`, now);
       const later = at < 0 ? [] : steps.slice(at + 1);
       if (later.length && !state.questAhead) {
         page.appendChild(smallButton(`Show ${later.length} later step${later.length > 1 ? "s" : ""} (spoilers)`, () => {
@@ -513,7 +518,7 @@
     const lines = [];
     if (stop) {
       const near = stop.quest ? placeName(stop) : "";
-      lines.push(stop.name && stop.quest ? `Next stop: ${stop.name}. ${stop.when}` : near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
+      lines.push(stop.name && stop.quest ? `Next stop: ${[stop.name, stop.when].filter(Boolean).join(". ")}` : near ? `Next stop: near ${near}` : stop.quest ? "Next stop" : spotName(stop));
       lines.push([
         hasPosition() ? `${Math.round(distance2D(state.player, stop))} m ${cardinalDir(bearingDeg(state.player, stop))}` : "",
         { sky: "in the Sky", surface: "on the Surface", depths: "in the Depths" }[stop.layer],

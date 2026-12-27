@@ -340,6 +340,10 @@ public final class SaveParser {
      * A quest that an installed mod renamed has that name here, as in the game.
      */
     private static JSONObject questLog(JSONArray quests, Map<Integer, Integer> table, JSONArray mods) throws Exception {
+        Map<String, Integer> flagOf = new HashMap<>();
+        for (int i = 0; quests != null && i < quests.length(); i++) {
+            flagOf.put(quests.getJSONObject(i).getString("id"), (int) quests.getJSONObject(i).getLong("flag"));
+        }
         int total = 0;
         JSONArray started = new JSONArray();
         for (int i = 0; quests != null && i < quests.length(); i++) {
@@ -371,25 +375,24 @@ public final class SaveParser {
             for (int j = 0; j < order.length() && step == 0; j++) if ((int) order.getLong(j) == now) step = j + 1;
             entry.put("of", order.length());
             entry.put("step", step);
-            // Someone to visit one by one: who still needs it is where the quest leads.
-            JSONObject people = q.optJSONObject("people");
-            if (people != null && !done && step > 0 && step <= people.getInt("steps")) {
-                JSONArray who = people.getJSONArray("who"), list = new JSONArray(), left = new JSONArray();
-                for (int j = 0; j < who.length(); j++) {
-                    JSONObject p = who.getJSONObject(j);
-                    Integer on = table.get((int) p.getLong("flag"));
-                    boolean had = on != null && on != 0;
+            // Something to do one by one, in any order: what is left is where the quest leads.
+            JSONObject parts = q.optJSONObject("parts");
+            if (parts != null && !done && step >= parts.getInt("first") && step <= parts.getInt("last")) {
+                JSONArray all = parts.getJSONArray("all"), list = new JSONArray(), left = new JSONArray();
+                for (int j = 0; j < all.length(); j++) {
+                    JSONObject p = all.getJSONObject(j);
+                    Integer on = table.get(p.has("quest") ? flagOf.get(p.getString("quest")) : (Integer) (int) p.getLong("flag"));
+                    boolean had = on != null && (p.has("quest") ? on == QUEST_COMPLETE : on != 0);
                     JSONObject one = new JSONObject();
                     one.put("name", p.getString("name"));
-                    one.put("when", p.getString("when"));
                     one.put("done", had);
                     list.put(one);
                     if (had) continue;
                     JSONObject place = new JSONObject();
-                    for (String k : new String[] {"x", "y", "z", "layer", "name", "when"}) place.put(k, p.get(k));
+                    for (String k : new String[] {"x", "y", "z", "layer", "name", "when", "quest"}) if (p.has(k)) place.put(k, p.get(k));
                     left.put(place);
                 }
-                entry.put("people", list);
+                entry.put("parts", list);
                 if (left.length() > 0) at = left;
             }
             entry.put("at", at);
