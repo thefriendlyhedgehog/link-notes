@@ -59,12 +59,20 @@ def dump(tmp: Path, *args: object) -> tuple[list[str], dict[str, bool], list[lis
 def expected(raw: bytes, mods: list[dict], chests: list[dict], at, layer=None) -> tuple[dict[str, bool], list[tuple]]:
     table, off = sp.read_table(raw)
     guids = sp.read_guids(raw, off)
-    status, _ = sp.evaluate_mods(sp.load_mods(build_chests.DATA / "mods.json"), table, guids)
+    overlay = sp.load_mods(build_chests.DATA / "mods.json")
+    status, _ = sp.evaluate_mods(overlay, table, guids)
     on = {"Base game": True, **{m["name"]: m["detected"] for m in status}}
     live = [c for c in chests if on[mods[c["mod"]]["name"]] and int(c["guid"]) not in guids]
     live = [c for c in live if not c.get("need") or table.get(c["need"]["flag"]) in c["need"]["values"]]
     taken = {c["guid"] for c in live if c["mod"]}
-    live = [c for c in live if c["mod"] or c["guid"] not in taken]
+    detected = {m["id"] for m in status if m["detected"]}
+    moved = {m["id"] for m in overlay["moved"] if m["mod"] in detected}
+    live = [c for c in live if c["mod"] or (c["guid"] not in taken and c["id"] not in moved)]
+    # Every old map and Sage's Will that the app still wants is listed once, where the app shows it.
+    items = [i for i in sp.move_items(sp.load_items(build_chests.DATA / "items.json"), overlay, status)
+             if i["cat"] in build_chests.STOCK_CATS and int(i["guid"]) not in guids]
+    key = lambda c: (c["id"], c["guid"], c["x"], c["y"], c["z"])
+    assert sorted(map(key, items)) == sorted(key(c) for c in live if c["cat"] in build_chests.STOCK_CATS)
     if layer is not None:
         live = [c for c in live if build_chests.LAYERS[c["layer"]] == layer]
     rows = []

@@ -16,7 +16,9 @@ struct Chest {
     uint64_t guid;
     float x, y, z;
     uint32_t name, note;
-    uint8_t mod, layer, added, need; // need: 1 + index into Table::needs, 0 = always there
+    uint8_t mod, layer;
+    uint8_t added;      // only exists with its mod; for a base-game item: the mod that puts it in another chest, or 0
+    uint8_t need;       // need: 1 + index into Table::needs, 0 = always there
     uint32_t inside;    // name of the cave, well or temple, 0 = in the open
     Vec3 door[2];       // its entrances, all 0 = none known
     uint16_t firstBox, boxCount; // the space inside its cave, see Table::boxes
@@ -51,7 +53,7 @@ public:
         take(m_text, h.strings);
         if (all.size() > LN_MAX_CHESTS || needs.size() > LN_MAX_NEEDS) return false;
         for (const Chest &c : all)
-            if (c.mod >= mods.size() || c.name >= h.strings || c.note >= h.strings || c.inside >= h.strings || c.need > needs.size() ||
+            if (c.mod >= mods.size() || (c.mod == 0 && c.added >= mods.size()) || c.name >= h.strings || c.note >= h.strings || c.inside >= h.strings || c.need > needs.size() ||
                 c.firstBox + c.boxCount > h.boxes) return false;
         for (const Mod &m : mods)
             if (m.name >= h.strings || m.firstFlag + m.flagCount > h.flags) return false;
@@ -158,19 +160,20 @@ inline std::vector<bool> detectMods(const Table &t, const State &s) {
             if (s.hasFlag(t.flags[m.firstFlag + f])) on[i] = true;
     }
     for (const Chest &c : t.all)
-        if (c.added && s.isOpen(c.guid)) on[c.mod] = true;
+        if (c.mod && c.added && s.isOpen(c.guid)) on[c.mod] = true;
     return on;
 }
 
 // Indexes of chests still to open, from mods found in the save. A base-game chest that an
-// installed mod refills is listed once, with the mod's contents. Chests that a quest has yet to
+// installed mod refills is listed once, with the mod's contents, and an item that the mod moved
+// only at its new place. Chests that a quest has yet to
 // make appear are left out, or are the only ones listed with `later`.
 inline std::vector<uint16_t> unopened(const Table &t, const State &s, bool later = false) {
     const std::vector<bool> on = detectMods(t, s);
     const auto refilled = [&](const Chest &c) {
-        return c.mod == 0 && std::any_of(t.all.begin(), t.all.end(), [&](const Chest &o) {
+        return c.mod == 0 && ((c.added && on[c.added]) || std::any_of(t.all.begin(), t.all.end(), [&](const Chest &o) {
             return o.mod != 0 && o.guid == c.guid && on[o.mod];
-        });
+        }));
     };
     std::vector<uint16_t> out;
     for (size_t i = 0; i < t.all.size(); i++) {
@@ -178,6 +181,13 @@ inline std::vector<uint16_t> unopened(const Table &t, const State &s, bool later
         if (on[c.mod] && !s.isOpen(c.guid) && !refilled(c) && s.isThere(t, c) != later) out.push_back(static_cast<uint16_t>(i));
     }
     return out;
+}
+
+// The row of `list` for this chest, or -1. A chest can have two rows (see unopened).
+inline int rowFor(const Table &t, const std::vector<uint16_t> &list, uint64_t guid) {
+    for (uint16_t i : list)
+        if (t.all[i].guid == guid) return i;
+    return -1;
 }
 
 inline float distance(const Vec3 &from, const Chest &c) {

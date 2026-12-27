@@ -75,6 +75,7 @@
     stockItems: [],
     mods: [],
     modItems: [],
+    moved: [],
     modModes: JSON.parse(localStorage.getItem("zeldaNotesModModes") || "{}"),
     itemsById: new Map(),
     notes: [],
@@ -182,7 +183,10 @@
 
   function rebuildItems() {
     const on = new Set(state.mods.filter((m) => modEnabled(m.id)).map((m) => m.id));
-    state.items = [...state.stockItems, ...state.modItems.filter((it) => on.has(it.mod))];
+    // Base-game items that a mod in this save put somewhere else.
+    const moved = new Map(state.moved.filter((m) => modDetected(m.mod)).map((m) => [m.id, m]));
+    const stock = moved.size ? state.stockItems.map((it) => (moved.has(it.id) ? { ...it, ...moved.get(it.id), mod: undefined } : it)) : state.stockItems;
+    state.items = [...stock, ...state.modItems.filter((it) => on.has(it.mod))];
     state.itemsById = new Map(state.items.map((x) => [x.id, x]));
     if (state.selectedItem && !state.itemsById.has(state.selectedItem.id)) closeDetail();
     buildFilterDrawer();
@@ -2414,6 +2418,7 @@
     state.stockItems = await itemsResp.json();
     const overlay = await fetch("/api/mods").then((r) => (r.ok ? r.json() : null)).catch(() => null);
     state.mods = overlay?.mods || [];
+    state.moved = overlay?.moved || [];
     const modById = new Map(state.mods.map((m) => [m.id, m]));
     // The mod name takes the region slot, so it shows in details and is searchable.
     state.modItems = (overlay?.items || []).map((it) => ({ ...it, region: modById.get(it.mod).name, color: modById.get(it.mod).color }));

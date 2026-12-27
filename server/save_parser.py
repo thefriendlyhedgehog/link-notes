@@ -314,12 +314,12 @@ def build_medals(categories: dict[str, dict[str, Any]], stats: dict[str, Any]) -
 
 
 def load_mods(path: Path | str) -> dict[str, Any]:
-    """Load the optional mod overlay ({"mods": [...], "items": [...]}); empty if absent."""
+    """Load the optional mod overlay ({"mods": [...], "items": [...], "moved": [...]}); empty if absent."""
     p = Path(path)
     if not p.is_file():
-        return {"mods": [], "items": []}
+        return {"mods": [], "items": [], "moved": []}
     data = json.loads(p.read_text(encoding="utf-8"))
-    return {"mods": data.get("mods", []), "items": data.get("items", [])}
+    return {"mods": data.get("mods", []), "items": data.get("items", []), "moved": data.get("moved", [])}
 
 
 def evaluate_mods(
@@ -352,6 +352,15 @@ def evaluate_mods(
     return list(status.values()), done_ids
 
 
+def move_items(
+    items: list[dict[str, Any]], overlay: dict[str, Any] | None, mods: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Base-game items an installed mod put somewhere else (other chest, other place)."""
+    on = {m["id"] for m in mods if m["detected"]}
+    moved = {m["id"]: m for m in (overlay or {}).get("moved", []) if m["mod"] in on}
+    return [{**it, **moved[it["id"]]} if it["id"] in moved else it for it in items] if moved else items
+
+
 def later_chests(overlay: dict[str, Any] | None, table: dict[int, int], done: list[str]) -> list[str]:
     """Mod chests that a quest has yet to make appear."""
     opened = set(done)
@@ -376,7 +385,9 @@ def parse_save_bytes(
     korok_seeds = 0
     korok_seeds_total = 0
 
-    for item in items:
+    mods, mod_done_ids = evaluate_mods(overlay, table, guids)
+
+    for item in move_items(items, overlay, mods):
         cat = item["cat"]
         bucket = categories.setdefault(cat, {"done": 0, "discovered": 0, "total": 0})
         bucket["total"] += 1
@@ -394,8 +405,6 @@ def parse_save_bytes(
         elif is_disc:
             bucket["discovered"] += 1
             discovered_ids.append(item["id"])
-
-    mods, mod_done_ids = evaluate_mods(overlay, table, guids)
 
     # Compute official-style map completion percentage (100% map objects)
     map_cats = (

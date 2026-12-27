@@ -274,6 +274,22 @@ public final class SaveParser {
         return out;
     }
 
+    /** Base-game items an installed mod put in another chest: item id -> the guid that counts now. */
+    private static Map<String, Long> movedGuids(JSONObject overlay, JSONArray mods) throws Exception {
+        Map<String, Long> out = new HashMap<>();
+        Set<String> on = new HashSet<>();
+        for (int i = 0; i < mods.length(); i++) {
+            JSONObject m = mods.getJSONObject(i);
+            if (m.optBoolean("detected", false)) on.add(m.getString("id"));
+        }
+        JSONArray moved = overlay == null ? null : overlay.optJSONArray("moved");
+        for (int i = 0; moved != null && i < moved.length(); i++) {
+            JSONObject m = moved.getJSONObject(i);
+            if (on.contains(m.getString("mod"))) out.put(m.getString("id"), parseGuid(m));
+        }
+        return out;
+    }
+
     /** Mod chests that a quest has yet to make appear. */
     private static JSONArray laterChests(JSONObject overlay, Map<Integer, Integer> table, Set<Long> guids) throws Exception {
         JSONArray out = new JSONArray();
@@ -424,6 +440,9 @@ public final class SaveParser {
         JSONArray discIds = new JSONArray();
         Map<String, int[]> cats = new LinkedHashMap<>();
         int korokSeeds = 0, korokTotal = 0;
+        JSONArray modDone = new JSONArray();
+        JSONArray mods = evaluateMods(overlay, table, guids, modDone);
+        Map<String, Long> moved = movedGuids(overlay, mods);
 
         for (int i = 0; i < items.length(); i++) {
             JSONObject it = items.getJSONObject(i);
@@ -437,7 +456,8 @@ public final class SaveParser {
             boolean isDone = false;
             boolean isDisc = false;
             if ("guid".equals(rule)) {
-                isDone = guids.contains(parseGuid(it));
+                Long now = moved.get(it.getString("id"));
+                isDone = guids.contains(now != null ? now : (Long) parseGuid(it));
                 if (!isDone && !it.isNull("fallback_hash")) {
                     int fh = (int) it.getLong("fallback_hash");
                     isDone = table.getOrDefault(fh, 0) != 0;
@@ -540,7 +560,8 @@ public final class SaveParser {
         res.put("stats", stats);
         res.put("categories", ordered);
         res.put("medals", buildMedals(cats, korokSeeds, korokTotal));
-        res.put("mods", evaluateMods(overlay, table, guids, doneIds));
+        for (int i = 0; i < modDone.length(); i++) doneIds.put(modDone.get(i));
+        res.put("mods", mods);
         res.put("done_ids", doneIds);
         res.put("later_ids", laterChests(overlay, table, guids));
         res.put("stamps", mapStamps(buf, table));

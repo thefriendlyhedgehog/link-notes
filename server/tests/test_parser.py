@@ -138,7 +138,7 @@ def test_mod_overlay() -> None:
     assert not st[refilled["mod"]]["detected"]
 
     # Without the overlay file nothing changes.
-    assert save_parser.load_mods(ROOT / "data" / "missing.json") == {"mods": [], "items": []}
+    assert save_parser.load_mods(ROOT / "data" / "missing.json") == {"mods": [], "items": [], "moved": []}
     assert save_parser.parse_save_bytes(build_synthetic_save([], []), items)["mods"] == []
     print("Mod overlay tests passed.")
 
@@ -170,7 +170,27 @@ def test_quest_chests_and_stamps() -> None:
     print("Quest chest and stamp tests passed.")
 
 
+def test_moved_items() -> None:
+    """An installed mod can put old maps and Sage's Wills in other chests; without it nothing changes."""
+    items = save_parser.load_items(ROOT / "data" / "items.json")
+    overlay = save_parser.load_mods(ROOT / "data" / "mods.json")
+    stock = {i["id"]: i for i in items}
+    moved = {m["id"]: m for m in overlay["moved"]}
+    assert len(moved) == len(overlay["moved"]) > 0
+    now = [str({**i, **moved.get(i["id"], {})}["guid"]) for i in items if i["cat"] in ("old_map", "sages_will")]
+    assert len(set(now)) == len(now) == 51, "two items share a chest"
+    move = moved["old_map_2074"]
+    mod = next(m for m in overlay["mods"] if m["id"] == move["mod"])
+    was, new = int(stock[move["id"]]["guid"]), int(move["guid"])
+    for flags, guid, done in (([], was, True), ([], new, False), (mod["flags"][:1], was, False), (mod["flags"][:1], new, True)):
+        got = save_parser.parse_save_bytes(build_synthetic_save([(f, 0) for f in flags], [guid]), items, overlay)
+        assert (move["id"] in got["done_ids"]) == done, (flags, guid)
+        assert got["categories"]["old_map"]["total"] == 31 and got["categories"]["old_map"]["done"] == done
+    print("Moved item tests passed.")
+
+
 if __name__ == "__main__":
     test_parse_raw_and_zip()
     test_mod_overlay()
     test_quest_chests_and_stamps()
+    test_moved_items()
