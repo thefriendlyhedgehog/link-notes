@@ -1,4 +1,4 @@
-const CACHE_NAME = "link-notes-v13";
+const CACHE_NAME = "link-notes-v14";
 const CORE_ASSETS = [
   "/",
   "/index.html",
