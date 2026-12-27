@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import re
 import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from itertools import count
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -22,6 +25,7 @@ REPO = HERE.parents[1]
 sys.path[:0] = [str(REPO / "server"), str(REPO / "server" / "tests"), str(HERE.parent / "tools")]
 
 import build_chests  # noqa: E402
+import build_quests  # noqa: E402
 import save_parser as sp  # noqa: E402
 from test_parser import build_synthetic_save  # noqa: E402
 
@@ -38,6 +42,9 @@ def compile_tools(tmp: Path) -> None:
             assert any(all(b[k] <= at[k] <= b[k + 3] for k in range(3)) for b in caves[c["way"]["name"]]), c["name"]
     (tmp / "chests.bin").write_bytes(build_chests.pack(mods, chests))
     (tmp / "mod_flags.h").write_text(build_chests.flags_header(mods, chests))
+    quests, guide = build_quests.load()
+    (tmp / "quests.bin").write_bytes(build_quests.pack(quests, guide))
+    (tmp / "quest_flags.h").write_text(build_quests.flags_header(quests))
     src = (REPO / "bridge" / "bridge.c").read_text()
     (tmp / "save_scan.inc").write_text(src.split("/* [save-scan] */")[1].split("/* [/save-scan] */")[0])
     inc = [f"-I{tmp}", f"-I{REPO / 'bridge'}", f"-I{HERE.parent / 'source'}"]
@@ -46,6 +53,7 @@ def compile_tools(tmp: Path) -> None:
     subprocess.run(["c++", "-std=c++20", *san, *inc, str(HERE / "dump.cpp"), "-o", str(tmp / "dump")], check=True)
     subprocess.run(["c++", "-std=c++20", *san, *inc, str(HERE / "test_guide.cpp"), "-o", str(tmp / "guide")], check=True)
     subprocess.run([tmp / "guide"], check=True)
+    subprocess.run(["c++", "-std=c++20", *san, *inc, str(HERE / "dump_quests.cpp"), "-o", str(tmp / "dumpq")], check=True)
     subprocess.run(["c++", "-std=c++20", *san, *inc, str(HERE / "live_flags.cpp"), "-o", str(tmp / "live")], check=True)
 
 
@@ -83,6 +91,50 @@ def expected(raw: bytes, mods: list[dict], chests: list[dict], at, layer=None) -
     return on, sorted(rows, key=lambda r: r[2])
 
 
+def check_quests(tmp: Path, raw: bytes, live: bool) -> dict[str, int]:
+    """The overlay must say the same about every quest as the app does."""
+    quests, guide = build_quests.load()
+    out = subprocess.run([tmp / "dumpq", tmp / "chests.bin", tmp / "state.bin", tmp / "quests.bin", *(["live"] if live else [])],
+                         check=True, capture_output=True, text=True).stdout
+    got, count = [], {"absent": 0, "waiting": 0, "ready": 0, "started": 0, "done": 0}
+    for line in out.splitlines():
+        kind, *r = line.split("\t")
+        if kind == "Q":
+            got.append({"name": r[0], "status": r[1], "mod": r[2], "who": r[3], "step": int(r[4]), "of": int(r[5]), "help": r[6], "at": [], "parts": []})
+            count[r[1]] += 1
+        elif kind == "P":
+            got[-1]["at"].append((*map(float, r[:3]), int(r[3]), r[4], r[5]))
+        else:
+            got[-1]["parts"].append((r[0], r[1] == "1"))
+    table, off = sp.read_table(raw)
+    status, _ = sp.evaluate_mods(sp.load_mods(build_chests.DATA / "mods.json"), table, sp.read_guids(raw, off))
+    log = sp.quest_log(quests, table, status)
+    want = {q["id"]: q for q in log["started"] + log["ready"]}
+    assert len(got) == len(quests) and log["total"] == len(quests) - count["absent"]
+    spot = lambda p, name="", when="": (*(round(p[k], 1) for k in "xyz"), build_chests.LAYERS[p["layer"]], name, when)
+    for q, g in zip(quests, got):
+        w = want.get(q["id"])
+        assert (g["status"] in ("absent", "waiting")) == (w is None), (q["name"], g)
+        if not w:
+            continue
+        assert g["name"] == w["name"] and g["mod"] == w.get("mod", ""), g
+        assert g["status"] == ("ready" if w.get("start") else "done" if w["done"] else "started"), g
+        at = []
+        for p in w["at"]:
+            own = want.get(p.get("quest"), {})
+            under_way = not own.get("start") and not own.get("done") and own.get("at")
+            at.append(spot(own["at"][0] if under_way else p, p.get("name", ""), p.get("when", "")))
+        assert g["at"] == at, (g, at)
+        if w.get("start"):
+            assert g["who"] == w["who"]
+            continue
+        assert (g["step"], g["of"]) == (w["step"], w["of"]), (g, w)
+        assert g["parts"] == [(p["name"], p["done"]) for p in w.get("parts", [])], g
+        if g["status"] == "started" and g["step"] and q["id"] in guide:
+            assert g["help"] == guide[q["id"]][g["step"] - 1]
+    return count
+
+
 def check(tmp: Path, raw: bytes, where: tuple[int, int], label: str) -> None:
     mount = tmp / "mount"
     sub = mount / ("01" if where[0] else ".") / f"slot_0{where[1]}"
@@ -92,6 +144,8 @@ def check(tmp: Path, raw: bytes, where: tuple[int, int], label: str) -> None:
     sav.write_bytes(raw)
     subprocess.run([tmp / "writer", mount, tmp / "state.bin"], check=True)
     sav.unlink()
+    found = check_quests(tmp, raw, False)
+    assert check_quests(tmp, raw, True) == found
 
     mods, chests = build_chests.load()
     table, off = sp.read_table(raw)
@@ -109,8 +163,21 @@ def check(tmp: Path, raw: bytes, where: tuple[int, int], label: str) -> None:
             w = by_id[g[0]]
             assert g[1] == w[1] and abs(float(g[4]) - w[2]) < 0.05 and g[5] == w[3], (g, w)
         if at is pos and layer is None:
-            print(f"ok {label}: {len(got)} unopened; nearest " +
+            print(f"ok {label}: quests " + ", ".join(f"{n} {k}" for k, n in found.items() if n) + f"; {len(got)} unopened chests; nearest " +
                   "; ".join(f"{g[1]} {float(g[4]):.0f}m {g[5]}" for g in got[:3]))
+
+
+def check_all(tmp: Path, jobs: list[tuple]) -> None:
+    """Several saves at a time, each in a folder of its own."""
+    def one(i: int, job: tuple) -> None:
+        own = tmp / f"job{i}"
+        own.mkdir()
+        for name in ("chests.bin", "quests.bin", "writer", "dump", "dumpq"):
+            (own / name).symlink_to(tmp / name)
+        check(own, *job)
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(one, count(), jobs))
 
 
 def main() -> None:
@@ -130,12 +197,20 @@ def main() -> None:
         done = list({c["need"]["flag"]: c["need"]["values"][-1] for c in chests if c.get("need")}.items())
         check(tmp, build_synthetic_save(base + flags + done, [], (1.0, 2.0, 3.0)), (1, 1), "quests done, nothing opened")
         subprocess.run([tmp / "live", tmp / "chests.bin", tmp / "state.bin"], check=True)
+        quests, _ = build_quests.load()
+        rng = random.Random(1)
+        jobs = []
+        for i in range(40):  # every quest on any of its steps, with any of the on/off flags
+            steps = [(q["flag"], rng.choice([sp.QUEST_NOT_READY, sp.QUEST_READY, sp.QUEST_COMPLETE, 5, *q["order"] * 2])) for q in quests if rng.random() < 0.9]
+            switches = [(f, rng.randrange(2)) for f in build_quests.watched(quests)[1]]
+            taken = {f for f, _ in steps + switches}
+            jobs.append((build_synthetic_save([x for x in base + flags if x[0] not in taken] + steps + switches, [], (1.0, 2.0, 3.0)), (0, 1), f"quests {i}"))
         many = list(range(1, 5001))  # GUID list spans several read blocks
         filler = [(0x10000000 + i, 0) for i in range(6000)]
         check(tmp, build_synthetic_save(filler + base + flags, many, (-5.0, -400.0, 9.0)), (1, 2), "long tables")
 
         whole = (tmp / "state.bin").read_bytes()
-        for bad in (whole[:-8], whole[:100], b"", b"\0" * 368 + whole[368:], whole[:400] + b"\1" + whole[401:]):
+        for bad in (whole[:-8], whole[:100], b"", b"\0" * 376 + whole[376:], whole[:400] + b"\1" + whole[401:]):
             (tmp / "state.bin").write_bytes(bad)
             rc = subprocess.run([tmp / "dump", tmp / "chests.bin", tmp / "state.bin"], capture_output=True).returncode
             assert rc == 3, "a damaged state file was accepted"
@@ -147,7 +222,8 @@ def main() -> None:
                 assert names, f"no saves in {z}"
                 for m, n in names:
                     where = (1 if m.group(1) else 0, int(m.group(2)))
-                    check(tmp, zf.read(n), where, f"Save Slot {where[0] + 1} slot_0{where[1]}")
+                    jobs.append((zf.read(n), where, f"Save Slot {where[0] + 1} slot_0{where[1]}"))
+        check_all(tmp, jobs)
         if not zips:
             print("no backup given: real saves not checked")
     print("all passed")

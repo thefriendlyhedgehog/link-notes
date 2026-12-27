@@ -5,6 +5,7 @@
 #undef NULL
 #include "common/types.h"
 #include "mod_flags.h"
+#include "quest_flags.h"
 #include "overlay_link.h"
 
 typedef u64 FsFileHandle;
@@ -14,6 +15,7 @@ static const char *const g_save_roots[2] = {":/slot_0", ":/01/slot_0"};
 static u32 g_seen_playtime[2][6], g_sync_pending, g_state_pending;
 static int g_active_root = -1, g_active_file = -1;
 static LnStateHeader g_state;
+static u32 g_quest_values[LN_MAX_WATCH];
 static const char *g_dir;
 static FILE *g_out;
 

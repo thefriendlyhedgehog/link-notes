@@ -28,7 +28,7 @@ struct Need { uint32_t flag, values[7]; }; // the quest flag must have one of th
 struct Box { int16_t from[3], to[3]; }; // in quarter metres
 struct FileHeader { char magic[4]; uint16_t chests, mods, flags, needs; uint32_t strings; uint16_t boxes, zero; };
 static_assert(sizeof(Chest) == 64 && sizeof(Mod) == 8 && sizeof(Box) == 12 && sizeof(FileHeader) == 20);
-static_assert(sizeof(Need) == 32 && sizeof(LnStateHeader) == 368 && sizeof(LnPosPacket) == 36 && sizeof(LnLivePacket) == 168);
+static_assert(sizeof(Need) == 32 && sizeof(LnStateHeader) == 376 && sizeof(LnPosPacket) == 36 && sizeof(LnLivePacket) == 168);
 
 // The table packed by tools/build_chests.py.
 class Table {
@@ -90,6 +90,7 @@ inline uint8_t layerAt(float y) {
 struct State {
     LnStateHeader head{};
     std::vector<uint64_t> opened; // sorted
+    std::vector<uint32_t> quests; // see quests::State
     bool changed = false;         // by the last apply()
 
     bool load(const uint8_t *data, size_t size) {
@@ -97,16 +98,21 @@ struct State {
         if (size < sizeof(h)) return false;
         std::memcpy(&h, data, sizeof(h));
         if (h.magic != LN_STATE_MAGIC || h.version != LN_STATE_VERSION) return false;
-        if (h.flag_count > LN_MAX_FLAGS || h.guid_count > LN_MAX_GUIDS) return false;
-        if (size < sizeof(h) + h.guid_count * 8ull) return false;
+        if (h.flag_count > LN_MAX_FLAGS || h.guid_count > LN_MAX_GUIDS || h.quest_count > LN_MAX_WATCH) return false;
+        if (size < sizeof(h) + h.guid_count * 8ull + h.quest_count * 4ull) return false;
         std::vector<uint64_t> guids(h.guid_count);
         if (h.guid_count) std::memcpy(guids.data(), data + sizeof(h), h.guid_count * 8ull);
+        std::vector<uint32_t> steps(h.quest_count);
+        if (h.quest_count) std::memcpy(steps.data(), data + sizeof(h) + h.guid_count * 8ull, h.quest_count * 4ull);
         LnStateHeader sum = h;
         sum.checksum = 0;
-        if (ln_fnv(ln_fnv(LN_FNV_START, guids.data(), h.guid_count * 8u), &sum, sizeof(sum)) != h.checksum) return false;
+        uint32_t check = ln_fnv(LN_FNV_START, guids.data(), h.guid_count * 8u);
+        check = ln_fnv(ln_fnv(check, steps.data(), h.quest_count * 4u), &sum, sizeof(sum));
+        if (check != h.checksum) return false;
         std::sort(guids.begin(), guids.end());
         head = h;
         opened = std::move(guids);
+        quests = std::move(steps);
         return true;
     }
     // Take over what the running game says. Returns false for a report about another chest list.

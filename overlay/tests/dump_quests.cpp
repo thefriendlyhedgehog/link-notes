@@ -1,0 +1,69 @@
+// Prints how far every quest is and where it leads. argv: chests.bin state.bin quests.bin [live]
+// With `live`, the values come from a bridge report instead: the state file only gives the on/off flags.
+#undef NDEBUG
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include "quests.hpp"
+
+static std::vector<uint8_t> slurp(const char *p) {
+    std::ifstream f(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), {}};
+}
+
+static void guide(const quests::Table &t) {
+    quests::Place a{}, b{};
+    a.x = 100, a.y = 5, b.x = -110, b.y = 5;
+    const std::vector<quests::Spot> spots{{&a, nullptr}, {&b, nullptr}};
+    quests::Guide g;
+    assert(g.pick(spots, {0, 5, 0})->at == &a);
+    assert(g.pick(spots, {-8, 5, 0})->at == &a);  // the other is barely closer: stay
+    assert(g.pick(spots, {-50, 5, 0})->at == &b); // clearly closer: switch
+    assert(!g.pick({}, {}) && g.pick(spots, {-8, 5, 0})->at == &b);
+    a.y = 0;
+    assert(quests::distance({0, 900, 0}, a) == 100); // height unknown: goes by the map
+
+    const auto lines = quests::wrap("one two  three fourfivesix", 7);
+    assert((lines == std::vector<std::string>{"one two", "three", "fourfiv", "esix"}) && quests::wrap("", 5).empty());
+    for (const quests::Step &s : t.steps)
+        for (const std::string &l : quests::wrap(t.text(s.help), 44)) assert(!l.empty() && l.size() <= 44);
+}
+
+int main(int argc, char **argv) {
+    chests::Table ct;
+    chests::State cs;
+    quests::Table t;
+    quests::State s;
+    const auto cb = slurp(argv[1]), sb = slurp(argv[2]), qb = slurp(argv[3]);
+    assert(ct.load(cb.data(), cb.size()) && t.load(qb.data(), qb.size()) && !t.load(qb.data(), qb.size() - 1));
+    assert(t.load(qb.data(), qb.size()) && cs.load(sb.data(), sb.size()) && s.load(t, cs));
+    guide(t);
+    if (argc > 4) {
+        LnQuestPacket p{};
+        p.magic = LN_QUEST_MAGIC, p.table_id = t.id, p.count = t.progress;
+        const size_t size = 12 + p.count * 4u;
+        std::copy_n(s.value.begin(), t.progress, p.value);
+        assert(!s.apply(t, p, size)); // nothing new
+        std::fill_n(s.value.begin(), t.progress, 1u);
+        assert(!s.apply(t, p, size - 4) && !s.apply(t, p, 8));
+        p.table_id++;
+        assert(!s.apply(t, p, size));
+        p.table_id--;
+        assert(s.apply(t, p, size));
+    }
+    const auto on = chests::detectMods(ct, cs);
+    static const char *const status[] = {"absent", "waiting", "ready", "started", "done"};
+    for (const quests::Quest &q : t.all) {
+        const quests::Step *step = s.step(t, q);
+        printf("Q\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n", quests::name(t, q, on), status[s.status(q)], t.text(q.mod), t.text(q.who),
+               s.status(q) == quests::Done ? q.steps : s.stepNumber(t, q), q.steps, step ? t.text(step->help) : "");
+        for (const quests::Spot &p : s.spots(t, q))
+            printf("P\t%.1f\t%.1f\t%.1f\t%d\t%s\t%s\n", p.at->x, p.at->y, p.at->z, p.at->layer, p.part ? t.text(p.part->name) : "", p.part ? t.text(p.part->when) : "");
+        if (s.doingParts(t, q))
+            for (int i = 0; i < q.parts; i++) {
+                const quests::Place &p = t.places[q.firstPart + i];
+                printf("D\t%s\t%d\n", t.text(p.name), int(s.partDone(t, p)));
+            }
+    }
+}

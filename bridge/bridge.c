@@ -13,6 +13,7 @@
 #include "common/sdlog.h"
 #include "common/types.h"
 #include "mod_flags.h" /* generated, see Makefile */
+#include "quest_flags.h"
 #include "overlay_link.h"
 
 typedef int s32;
@@ -212,6 +213,7 @@ static u32 g_sync_pending = 1;
 static u32 g_state_pending;       /* overlay state file is older than the save */
 static u32 g_state_checked;
 static LnStateHeader g_state;
+static u32 g_quest_values[LN_MAX_WATCH]; /* as in the last save, for the state file */
 static u64 g_last_sync_scan_tick;
 static u32 g_commit_hooked;       /* the game tells when a save is finished */
 static volatile u32 g_spool_again; /* newly paired: send the last save once more */
@@ -1124,10 +1126,26 @@ static void scan_save_files(void) {
     }
 }
 
-/* Copy what the overlay needs from the active save: mod flags, saved position, opened GUIDs.
+/* Place of a flag in a sorted list, or -1. */
+static int find_flag(const u32 *flags, u32 n, u32 flag) {
+    u32 lo = 0, hi = n;
+    while (lo < hi) {
+        const u32 mid = lo + (hi - lo) / 2u;
+        if (flags[mid] < flag) lo = mid + 1u;
+        else hi = mid;
+    }
+    return lo < n && flags[lo] == flag ? (int)lo : -1;
+}
+
+/* Copy what the overlay needs from the active save: mod flags, quests, saved position, opened GUIDs.
  * Uses g_io_buf, so g_sync_busy must be held. */
 static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
+    _Static_assert(ARRAY_LEN(k_quest_flags) <= LN_MAX_QUESTS, "too many quests");
+    _Static_assert(ARRAY_LEN(k_quest_flags) + ARRAY_LEN(k_quest_switches) <= LN_MAX_WATCH, "too many quest flags");
     kh_memset(&g_state, 0, sizeof(g_state));
+    kh_memset(g_quest_values, 0, sizeof(g_quest_values));
+    g_state.quest_table_id = LN_QUEST_TABLE_ID;
+    g_state.quest_count = ARRAY_LEN(k_quest_flags) + ARRAY_LEN(k_quest_switches);
     g_state.version = LN_STATE_VERSION;
     g_state.slot = (u32)g_active_root;
     g_state.file = (u32)g_active_file;
@@ -1146,6 +1164,9 @@ static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
                 break;
             }
             if (u[i] == 0xC884818Du) pos_off = u[i + 1u]; /* PlayerStatus.SavePos */
+            int q = find_flag(k_quest_flags, ARRAY_LEN(k_quest_flags), u[i]);
+            if (q < 0 && (q = find_flag(k_quest_switches, ARRAY_LEN(k_quest_switches), u[i])) >= 0) q += (int)ARRAY_LEN(k_quest_flags);
+            if (q >= 0) g_quest_values[q] = u[i + 1u];
             for (u32 f = 0; f < ARRAY_LEN(k_need_flags); f++) {
                 if (u[i] == k_need_flags[f]) g_state.progress[f] = (LnProgress){u[i], u[i + 1u]};
             }
@@ -1182,6 +1203,10 @@ static int build_overlay_state(FsFileHandle fh, s64 fsz, u32 out) {
         if (n < want / 8u) break;
         off += (s64)want;
     }
+
+    const u32 bytes = g_state.quest_count * 4u;
+    if (kh_sd_write_file(out, sizeof(g_state) + g_state.guid_count * 8ull, g_quest_values, bytes)) return 0;
+    sum = ln_fnv(sum, g_quest_values, bytes);
 
     g_state.magic = LN_STATE_MAGIC;
     g_state.checksum = ln_fnv(sum, &g_state, sizeof(g_state));
@@ -1227,6 +1252,7 @@ static int overlay_state_is_current(void) {
     const int ok = bridge_sd_read_file(fh, 0, &g_state, sizeof(g_state));
     svc_close_handle(fh);
     return ok && g_state.magic == LN_STATE_MAGIC && g_state.version == LN_STATE_VERSION
+        && g_state.quest_table_id == LN_QUEST_TABLE_ID
         && g_state.slot < 2u && g_state.file < 6u && g_state.playtime
         && g_seen_playtime[g_state.slot][g_state.file] == g_state.playtime;
 }
@@ -1571,15 +1597,31 @@ static void send_live_flags(u64 now) {
         for (u32 i = 0; i < ARRAY_LEN(k_need_flags); i++) pkt.progress[i] = ln_read_progress(mgr, k_need_flags[i]);
         send_to_overlay(&pkt, sizeof(pkt));
     }
+    static LnQuestPacket quests, sent;
+    static u32 waited;
+    const u32 known = mgr ? ln_read_quests(mgr, k_quest_flags, ARRAY_LEN(k_quest_flags), quests.value) : 0;
+    if (known) {
+        int moved = ++waited >= 3u; /* an overlay that was just opened needs them too */
+        for (u32 i = 0; i < ARRAY_LEN(k_quest_flags); i++) moved |= quests.value[i] != sent.value[i];
+        if (moved) {
+            quests.magic = LN_QUEST_MAGIC;
+            quests.table_id = LN_QUEST_TABLE_ID;
+            quests.count = ARRAY_LEN(k_quest_flags);
+            kh_memcpy(&sent, &quests, sizeof(sent));
+            waited = 0;
+            send_to_overlay(&quests, 12u + quests.count * 4u);
+        }
+    }
     u32 opened = 0; /* counted by hand: __builtin_popcount would call libgcc, which is not linked */
     for (u32 i = 0; i < ARRAY_LEN(k_chest_guids); i++) opened += (pkt.opened[i / 32u] >> (i % 32u)) & 1u;
     static u32 logged = ~0u;
-    const u32 seen = mgr ? (found << 16 | opened) : 0;
+    const u32 seen = mgr ? (found << 16 | opened) ^ known << 8 : 0;
     if (seen != logged) {
         logged = seen;
         log_x("porter: live flags known game=", mgr != 0);
         log_x(" chests=", found);
         log_x(" opened=", opened);
+        log_x(" quests=", known);
         for (u32 i = 0; i < ARRAY_LEN(k_need_flags); i++) log_x(" quest=", pkt.progress[i]);
         log_s("\n");
         flush_log();

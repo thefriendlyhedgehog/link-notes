@@ -78,4 +78,27 @@ static u32 ln_read_progress(u64 mgr, u32 flag) {
     return 0;
 }
 
+/* The same for many flags at once: the game's lists are checked once, not per flag, so all quests
+ * together cost two memory queries and a few thousand reads. Returns how many the game has. */
+static u32 ln_read_quests(u64 mgr, const u32 *flags, u32 n, u32 *out) {
+    const u32 count = ln_u32(mgr + LN_ENUM_COUNT), slots = ln_u32(mgr + LN_ENUM_SLOTS);
+    const u64 list = ln_u64(mgr + LN_ENUM_LIST), index = ln_u64(mgr + LN_ENUM_INDEX);
+    u32 found = 0;
+    for (u32 q = 0; q < n; q++) out[q] = 0;
+    if (!list || !index || !slots || !count || slots > 0x100000u || count > 0x100000u) return 0;
+    if (!is_readable(index, slots * 8ull) || !is_readable(list, count * 0x38ull)) return 0;
+    for (u32 q = 0; q < n; q++) {
+        for (u32 i = 0, s = flags[q] % slots; i < slots; i++, s = s + 1u < slots ? s + 1u : 0u) {
+            const u32 key = ln_u32(index + s * 8ull);
+            if (!key) break;
+            if (key != flags[q]) continue;
+            const u32 entry = ln_u32(index + s * 8ull + 4u);
+            if (entry < count) out[q] = ln_u32(list + entry * 0x38ull + 0x1cu);
+            break;
+        }
+        found += out[q] != 0;
+    }
+    return found;
+}
+
 #endif

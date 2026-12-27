@@ -2,6 +2,8 @@
 #pragma once
 #include <tesla.hpp>
 
+#include <cstdlib>
+
 #include "arrow.hpp"
 
 struct Settings {
@@ -21,6 +23,7 @@ struct Settings {
     int corner = TopRight;
     int style = arrow::Link;
     int color = 0;
+    uint32_t goal = 0;      // flag of the quest the GPS follows, 0 = the nearest chest
 
     tsl::Color arrowColor() const {
         const Color &c = Colors[color ? color : 1 + style]; // gold, green and blue are in the order of the styles
@@ -33,6 +36,7 @@ struct Settings {
         corner = number("corner", CornerCount);
         style = number("arrow_style", arrow::StyleCount);
         color = number("arrow_color", ColorCount);
+        goal = uint32_t(std::strtoul(get("goal").c_str(), nullptr, 10));
     }
     void save() const {
         set("only_layer", onlyLayer ? "1" : "0");
@@ -40,6 +44,7 @@ struct Settings {
         set("corner", std::to_string(corner));
         set("arrow_style", std::to_string(style));
         set("arrow_color", std::to_string(color));
+        set("goal", std::to_string(goal));
     }
 
 private:

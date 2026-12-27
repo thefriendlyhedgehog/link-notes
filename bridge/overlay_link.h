@@ -9,14 +9,19 @@
 /* Rewritten after each game save. The header goes in last, so a partial file fails the checksum. */
 #define LN_STATE_PATH    "/kaihen/config/link-notes-state.bin"
 #define LN_STATE_MAGIC   0x54534e4cu /* "LNST" */
-#define LN_STATE_VERSION 2u
+#define LN_STATE_VERSION 3u
 #define LN_MAX_FLAGS     64u
 #define LN_MAX_GUIDS     65536u
 #define LN_MAX_NEEDS     8u
 #define LN_MAX_CHESTS    1024u
+#define LN_MAX_QUESTS    320u
+#define LN_MAX_WATCH     512u
 
 /* About once a second, same port: the game's flags right now. Needs no save. */
 #define LN_LIVE_MAGIC 0x564c4e4cu /* "LNLV" */
+
+/* How far every quest is, on the same port: when that changes, and every few seconds. */
+#define LN_QUEST_MAGIC 0x4c514e4cu /* "LNQL" */
 
 enum { LnLayer_Surface = 0, LnLayer_Sky = 1, LnLayer_Depths = 2 };
 
@@ -35,9 +40,18 @@ typedef struct {
     unsigned int opened[LN_MAX_CHESTS / 32u];
 } LnLivePacket;
 
+/* Sent up to value[count]. */
+typedef struct {
+    unsigned int magic;
+    unsigned int table_id;             /* both sides must be built from the same quest list */
+    unsigned int count;
+    unsigned int value[LN_MAX_QUESTS]; /* name hash of the step each quest is on, 0 = not in this game */
+} LnQuestPacket;
+
 typedef struct { unsigned int flag, value; } LnProgress;
 
-/* Followed by guid_count unsigned 64-bit actor hashes. */
+/* Followed by guid_count unsigned 64-bit actor hashes, then quest_count values: the step each quest
+ * is on (0 = not in the save), then the on/off flags that the quests' places depend on. */
 typedef struct {
     unsigned int magic;
     unsigned int version;
@@ -48,9 +62,11 @@ typedef struct {
     unsigned int pos[3];   /* float bits, where the game was saved */
     unsigned int flag_count;
     unsigned int guid_count;
-    unsigned int checksum; /* FNV-1a over the GUID words, then the header words with checksum = 0 */
+    unsigned int checksum; /* FNV-1a over the GUID words, the quest values, then the header words with checksum = 0 */
     unsigned int flags[LN_MAX_FLAGS]; /* mod flags found in the save */
     LnProgress progress[LN_MAX_NEEDS]; /* quest flags chests wait for, 0 = not in the save */
+    unsigned int quest_table_id;
+    unsigned int quest_count;
 } LnStateHeader;
 
 #define LN_FNV_START 0x811c9dc5u

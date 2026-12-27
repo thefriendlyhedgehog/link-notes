@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include "chests.hpp"
 
 using u8 = uint8_t; using u16 = uint16_t; using u32 = uint32_t; using u64 = uint64_t;
@@ -17,6 +18,7 @@ static int is_readable(u64 addr, u64 size) {
 }
 #include "live_flags.h"
 #include "mod_flags.h"
+#include "quest_flags.h"
 
 static std::vector<uint8_t> slurp(const char *p) {
     std::ifstream f(p, std::ios::binary);
@@ -72,6 +74,10 @@ int main(int, char **argv) {
         assert(found == std::size(k_chest_guids));
         for (u32 i = 0; i < std::size(k_need_flags); i++) p.progress[i] = ln_read_progress(m, k_need_flags[i]);
         assert(!ln_read_progress(m, 12345));
+        // All quests in one go say the same as one at a time.
+        static u32 all[std::size(k_quest_flags)];
+        assert(ln_read_quests(m, k_quest_flags, std::size(k_quest_flags), all) == std::set<u32>(std::begin(k_need_flags), std::end(k_need_flags)).size());
+        for (u32 i = 0; i < std::size(k_quest_flags); i++) assert(all[i] == ln_read_progress(m, k_quest_flags[i]));
         p.magic = LN_LIVE_MAGIC;
         p.table_id = LN_TABLE_ID;
         return p;
@@ -129,6 +135,9 @@ int main(int, char **argv) {
     LnLivePacket p{};
     g_mapped.erase(u64(list.data()));
     assert(!ln_read_opened(u64(mgr.data()), k_chest_guids, std::size(k_chest_guids), p.opened, &found));
+    u32 one;
+    g_mapped.erase(u64(enums.data()));
+    assert(!ln_read_quests(u64(mgr.data()), k_need_flags, 1, &one) && !one);
     var = 0;
     assert(!ln_flag_manager(base));
     var = u64(mgr.data());

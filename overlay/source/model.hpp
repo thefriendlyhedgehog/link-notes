@@ -1,4 +1,4 @@
-// Live data for the GUIs: position over local UDP, opened chests from the bridge's state file.
+// Live data for the GUIs: position over local UDP, opened chests and quests from the bridge's state file.
 #pragma once
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -12,6 +12,8 @@
 
 #include "chests.hpp"
 #include "chests_bin.h"
+#include "quests.hpp"
+#include "quests_bin.h"
 
 class Model {
 public:
@@ -25,16 +27,21 @@ public:
     std::vector<uint16_t> later;       // the ones a quest has yet to make appear
     int justOpened = -1;
     u64 justOpenedAt = 0; // ms
+    quests::Table questTable;
+    quests::State questState;
+    std::vector<bool> modOn;           // by index into Table::mods
+    bool haveQuests = false;           // the bridge has told how far they are
+    unsigned questChanges = 0;         // goes up when a quest moved
 
     void init() {
-        haveTable = table.load(chests_bin, chests_bin_size);
+        haveTable = table.load(chests_bin, chests_bin_size) && questTable.load(quests_bin, quests_bin_size);
         static constexpr SocketInitConfig config = {
             .tcp_tx_buf_size = 0x800,
             .tcp_rx_buf_size = 0x800,
             .tcp_tx_buf_max_size = 0,
             .tcp_rx_buf_max_size = 0,
             .udp_tx_buf_size = 0x400,
-            .udp_rx_buf_size = 0x1000,
+            .udp_rx_buf_size = 0x2000,
             .sb_efficiency = 1,
             .num_bsd_sessions = 1,
             .bsd_service_type = BsdServiceType_Auto,
@@ -66,12 +73,13 @@ public:
     // Called every frame; the state file is only looked at every 2 seconds.
     void poll() {
         const u64 now = armTicksToNs(armGetSystemTick()) / 1000000ULL;
-        union { LnPosPacket p; LnLivePacket l; } in;
+        static union { LnPosPacket p; LnLivePacket l; LnQuestPacket q; } in;
         const LnPosPacket &p = in.p;
         for (int i = 0; m_fd >= 0 && i < 64; i++) {
             const ssize_t n = recv(m_fd, &in, sizeof(in), 0);
             if (n < 0) break;
-            if (n == sizeof(in.l) && haveState) takeLive(in.l, now);
+            if (n == sizeof(in.l) && haveState && in.l.magic == LN_LIVE_MAGIC) takeLive(in.l, now);
+            if (haveQuests && questState.apply(questTable, in.q, size_t(n))) questChanges++;
             if (n != sizeof(p) || p.magic != LN_POS_MAGIC) continue;
             const chests::Vec3 v{chests::asFloat(p.pos[0]), chests::asFloat(p.pos[1]), chests::asFloat(p.pos[2])};
             if (!(std::fabs(v.x) < 20000.f && std::fabs(v.y) < 20000.f && std::fabs(v.z) < 20000.f)) continue;
@@ -90,6 +98,14 @@ public:
 
     bool havePos() const { return m_lastPos || (haveState && state.head.has_pos); }
 
+    // The quest with this flag, or -1.
+    int questByFlag(uint32_t flag) const {
+        for (size_t i = 0; flag && i < questTable.all.size(); i++)
+            if (questTable.flags[questTable.all[i].flag] == flag) return int(i);
+        return -1;
+    }
+    const char *questName(int index) const { return quests::name(questTable, questTable.all[index], modOn); }
+
     std::string status() const {
         if (!haveTable) return "Chest data is damaged";
         if (!haveState) return "Save your game once to start";
@@ -102,6 +118,7 @@ private:
     void refresh() {
         open = chests::unopened(table, state);
         later = chests::unopened(table, state, true);
+        modOn = chests::detectMods(table, state);
     }
 
     void takeLive(const LnLivePacket &l, u64 now) {
@@ -122,12 +139,12 @@ private:
         if (!f) return;
         // Only the header, unless the game was saved since.
         LnStateHeader h;
-        const bool fresh = std::fread(&h, 1, sizeof(h), f) == sizeof(h) && h.guid_count <= LN_MAX_GUIDS &&
+        const bool fresh = std::fread(&h, 1, sizeof(h), f) == sizeof(h) && h.guid_count <= LN_MAX_GUIDS && h.quest_count <= LN_MAX_WATCH &&
                            !(haveState && h.checksum == state.head.checksum);
         std::vector<uint8_t> buf;
         size_t n = 0;
         if (fresh) {
-            buf.resize(sizeof(h) + h.guid_count * 8u);
+            buf.resize(sizeof(h) + h.guid_count * 8u + h.quest_count * 4u);
             std::memcpy(buf.data(), &h, sizeof(h));
             n = sizeof(h) + std::fread(buf.data() + sizeof(h), 1, buf.size() - sizeof(h), f);
         }
@@ -136,6 +153,8 @@ private:
         if (!state.load(buf.data(), n)) return; // half written: keep the old one, try again later
         m_haveLive = false;
         haveState = true;
+        haveQuests = questState.load(questTable, state);
+        questChanges++;
         refresh();
         if (!m_lastPos && h.has_pos) {
             pos = {chests::asFloat(h.pos[0]), chests::asFloat(h.pos[1]), chests::asFloat(h.pos[2])};
