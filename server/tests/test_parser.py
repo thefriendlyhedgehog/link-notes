@@ -220,6 +220,7 @@ def test_quest_log() -> None:
     assert (egg["step"], egg["of"]) == (1, 1) and got["BuildHouse"]["step"] == got["BuildHouse"]["of"] > 1
     assert log(HuntSalmon="Report")[1]["HuntSalmon"]["step"] == 2 and log(HuntSalmon="Nowhere")[1]["HuntSalmon"]["step"] == 0
     guide = json.loads((ROOT / "public" / "quest_guide.json").read_text(encoding="utf-8"))
+    assert set(guide) == set(by)
     for q, lines in guide.items():
         assert len(lines) == len(by[q]["order"]) and all(x.strip() for x in lines), q
 
