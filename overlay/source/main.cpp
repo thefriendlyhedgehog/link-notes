@@ -83,6 +83,7 @@ std::string spotText(const quests::Quest &q, const quests::Spot &spot) {
 }
 
 chests::Vec3 at(const koroks::Korok &k) { return {k.x, k.y, k.z}; }
+chests::Vec3 at(const voices::Voice &v) { return {v.x, v.y, v.z}; }
 
 int layerFilter() { return g_settings.onlyLayer ? g_model.layer : -1; }
 
@@ -206,9 +207,16 @@ public:
         }
         noteStep(now);
         m_korok = -1;
+        m_voice = -1;
         if (g_settings.only == Settings::Koroks || g_model.korokGuide.pinned()) {
             m_target = m_door = -1;
             m_korok = closestKorok();
+            remember();
+            return;
+        }
+        if (g_settings.only == Settings::Voices || g_model.voiceGuide.pinned()) {
+            m_target = m_door = -1;
+            m_voice = closestVoice();
             remember();
             return;
         }
@@ -288,11 +296,13 @@ private:
         const quests::Table &t = g_model.questTable;
         const uint64_t key = m_quest >= 0 ? (m_haveSpot ? quests::placeKey(t, g_model.questState, t.all[m_quest], *m_spot.at) : 0)
                              : m_korok >= 0 ? koroks::key(g_model.korokTable.all[m_korok])
+                             : m_voice >= 0 ? voices::key(size_t(m_voice))
                              : m_target >= 0 ? g_model.table.all[m_target].guid : 0;
         if (key == g_model.target.key) return;
         g_model.target.key = key;
         if (!key) return;
-        if (m_korok >= 0 && m_quest < 0) g_model.target.name = "this korok";
+        if (m_voice >= 0 && m_quest < 0) g_model.target.name = g_model.voiceTable.text(g_model.voiceTable.all[m_voice].nameOff);
+        else if (m_korok >= 0 && m_quest < 0) g_model.target.name = "this korok";
         else if (m_quest < 0) g_model.target.name = g_model.table.text(g_model.table.all[m_target].name);
         else g_model.target.name = m_spot.part ? t.text(m_spot.part->name) : g_model.questName(m_quest);
     }
@@ -324,8 +334,19 @@ private:
         return g_model.korokGuide.pick(g_model.korokTable, *left, g_model.pos, layerFilter());
     }
 
-    // With nothing picked: the closest quest step, chest or korok. m_target is the closest chest already.
-    // Another kind of thing to find gets its own distance here.
+    int closestVoice() {
+        if (!g_model.havePos()) return -1;
+        const std::vector<uint16_t> *left = &g_model.voicesLeft;
+        if (!g_settings.skips.keys().empty()) {
+            m_wanted.clear();
+            for (uint16_t i : *left)
+                if (!g_settings.skips.has(voices::key(i))) m_wanted.push_back(i);
+            left = &m_wanted;
+        }
+        return g_model.voiceGuide.pick(g_model.voiceTable, *left, g_model.pos, layerFilter());
+    }
+
+    // With nothing picked: the closest quest step, chest, korok or voice memory. m_target is the closest chest already.
     void closest() {
         const int layer = layerFilter();
         if (m_changes != g_model.questChanges || m_leadsLayer != layer) {
@@ -335,13 +356,16 @@ private:
         }
         const quests::Spot *s = g_settings.nearQuests ? m_questGuide.pick(m_leads.spots, g_model.pos) : nullptr;
         const int korok = g_settings.nearKoroks ? closestKorok() : -1;
+        const int voice = g_settings.nearVoices ? closestVoice() : -1;
         const float none = quests::Closest::Nowhere;
         const float dist[] = {m_target >= 0 ? chests::distance(g_model.pos, g_model.table.all[m_target]) : none,
                               s ? quests::distance(g_model.pos, *s->at) : none,
-                              korok >= 0 ? koroks::distance(g_model.pos, g_model.korokTable.all[korok]) : none};
+                              korok >= 0 ? koroks::distance(g_model.pos, g_model.korokTable.all[korok]) : none,
+                              voice >= 0 ? voices::distance(g_model.pos, g_model.voiceTable.all[voice]) : none};
         const int kind = m_closest.pick(dist);
         if (kind > 0) m_target = -1;
         if (kind == 2) m_korok = korok;
+        if (kind == 3) m_voice = voice;
         if (kind != 1) return;
         m_quest = m_leads.quest[s - m_leads.spots.data()];
         m_spot = *s;
@@ -392,6 +416,21 @@ private:
         else p.extra = friends ? "Wants to reach its friend" : "Hidden korok";
     }
 
+    void voicePanel(Panel &p) const {
+        const voices::Voice &v = g_model.voiceTable.all[m_voice];
+        const chests::Vec3 to = at(v);
+        lead(p, to);
+        p.name = g_model.voiceTable.text(v.nameOff);
+        p.height = heightText(to);
+        char label[48];
+        std::snprintf(label, sizeof(label), "%s #%03u", voices::Table::speakerName(v.speaker), unsigned(v.num));
+        if (!g_model.live) p.extra = "Position not live";
+        else if (int(v.layer) != g_model.layer) p.extra = std::string("It's ") + LayerPhrase[v.layer];
+        else if (chests::distance(g_model.pos, to) < 18.f) p.extra = "You're here — listen on phone";
+        else if (chests::across(g_model.pos, to) < 10.f) p.extra = to.y > g_model.pos.y ? "Right above you" : "Right below you";
+        else p.extra = label;
+    }
+
     // What the panel shows right now.
     Panel panel(u64 now) const {
         Panel p;
@@ -400,7 +439,9 @@ private:
         p.small = tsl::gfx::Renderer::a(tsl::Color(0xB, 0xB, 0xB, 0xF)).rgba;
         p.accent = tsl::gfx::Renderer::a(g_model.live ? g_settings.arrowColor() : tsl::Color(0x9, 0x9, 0x9, 0xF)).rgba;
         const bool opened = g_model.justOpened >= 0 && now / 1000000ULL - g_model.justOpenedAt < 6000;
+        const bool heardVoice = g_model.voiceHeard >= 0 && size_t(g_model.voiceHeard) < g_model.voiceTable.all.size() && now / 1000000ULL - g_model.voiceHeardAt < 6000;
         if (opened) p.hint = std::string(g_model.table.kinds[g_model.justOpened] == chests::Addison ? "Done: " : "Opened: ") + g_model.table.text(g_model.table.all[g_model.justOpened].name);
+        else if (heardVoice) p.hint = std::string("Heard: ") + g_model.voiceTable.text(g_model.voiceTable.all[g_model.voiceHeard].nameOff);
         else if (g_model.korokFoundAt && now / 1000000ULL - g_model.korokFoundAt < 6000) p.hint = "Korok found";
         else if (m_steppedAt && now - m_steppedAt < 6'000'000'000ULL) p.hint = m_stepHint;
         else if (g_model.lists.differs()) p.hint = g_model.lists.advice();
@@ -413,12 +454,17 @@ private:
             korokPanel(p);
             return p;
         }
+        if (m_voice >= 0) {
+            voicePanel(p);
+            return p;
+        }
         if (m_target < 0 && g_model.haveState && g_settings.only == Settings::Koroks && !g_model.haveKoroks) {
             p.name = g_model.lists.advice();
             return p;
         }
         if (m_target < 0) {
-            p.name = g_model.haveState && g_model.havePos() ? g_settings.only == Settings::Anything ? std::string(g_settings.nearOn() ? "Nothing left to find here" : "Everything is turned off")
+            p.name = g_settings.only == Settings::Voices && g_model.havePos() ? std::string("No voice memories left here")
+                     : g_model.haveState && g_model.havePos() ? g_settings.only == Settings::Anything ? std::string(g_settings.nearOn() ? "Nothing left to find here" : "Everything is turned off")
                      : g_settings.only == Settings::Koroks ? std::string("No koroks left here") : std::string("No ") + Sections[g_settings.chestKind()].many + " left here" : g_model.status();
             if (g_model.haveState && g_model.havePos() && !g_settings.skips.keys().empty()) p.extra = "Skipped ones can be brought back";
             return p;
@@ -467,7 +513,7 @@ private:
     }
 
     static inline u32 s_oldX = 0, s_oldEdge = 0;
-    int m_target = -1, m_door = -1, m_quest = -1, m_korok = -1;
+    int m_target = -1, m_door = -1, m_quest = -1, m_korok = -1, m_voice = -1;
     std::vector<quests::Spot> m_spots;
     quests::Guide m_questGuide;
     quests::Spot m_spot{};
@@ -509,6 +555,7 @@ public:
         list->addItem(new tsl::elm::CategoryHeader("Start GPS leads to the closest"));
         toggle(list, "Quests", g_settings.nearQuests);
         toggle(list, "Koroks", g_settings.nearKoroks);
+        toggle(list, "Voice Memories", g_settings.nearVoices);
         for (int k = 1; k < chests::KindCount; k++) toggle(list, Sections[k].title, g_settings.nearChests[k]);
         list->addItem(paragraph({"It goes from one to the next, whatever is closest.", "What is off still has its own section."}), 60);
         frame->setContent(list);
@@ -802,7 +849,62 @@ void guideToKorok(int index) {
     startGps();
 }
 
-// Rows with the closest quests, chests and koroks together.
+// The GPS to one voice memory, also when it was skipped before.
+void guideToVoice(int index) {
+    const uint64_t key = voices::key(size_t(index));
+    if (g_settings.skips.has(key)) {
+        g_settings.skips.drop(key);
+        g_settings.saveSkips();
+    }
+    g_model.unpin();
+    g_model.voiceGuide.pin(index);
+    startGps();
+}
+
+class VoiceGui : public tsl::Gui {
+public:
+    explicit VoiceGui(int index) : m_index(index) {}
+
+    tsl::elm::Element *createUI() override {
+        const voices::Voice &v = g_model.voiceTable.all[m_index];
+        auto *frame = new tsl::elm::OverlayFrame("Voice Memory", g_model.voiceTable.text(v.nameOff));
+        auto *list = new tsl::elm::List();
+        char meta[64];
+        std::snprintf(meta, sizeof(meta), "%s #%03u  (%s)", voices::Table::speakerName(v.speaker), unsigned(v.num), LayerName[v.layer]);
+        list->addItem(new tsl::elm::CategoryHeader(meta));
+        const char *place = g_model.voiceTable.text(v.placeOff);
+        if (place[0]) list->addItem(paragraph({place}), 40);
+        auto *go = new tsl::elm::ListItem("Start GPS to this memory");
+        go->setClickListener([index = m_index](u64 keys) {
+            if (!(keys & HidNpadButton_A)) return false;
+            follow(0, Settings::Voices);
+            guideToVoice(index);
+            return true;
+        });
+        list->addItem(go);
+        m_heard = new tsl::elm::ListItem(g_model.voiceState.isHeard(size_t(m_index)) ? "Mark unheard" : "Mark heard");
+        m_heard->setClickListener([this](u64 keys) {
+            if (!(keys & HidNpadButton_A)) return false;
+            g_model.voiceState.toggle(size_t(m_index));
+            g_model.voicesLeft = g_model.voiceState.left(g_model.voiceTable);
+            g_settings.saveVoices(g_model.voiceState);
+            g_model.sendVoices();
+            m_heard->setText(g_model.voiceState.isHeard(size_t(m_index)) ? "Mark unheard" : "Mark heard");
+            return true;
+        });
+        list->addItem(m_heard);
+        frame->setContent(list);
+        return frame;
+    }
+
+    void update() override { g_model.poll(); }
+
+private:
+    int m_index;
+    tsl::elm::ListItem *m_heard = nullptr;
+};
+
+// Rows with the closest quests, chests, koroks and voice memories together.
 class NearRows {
 public:
     NearRows(tsl::elm::List *list, size_t count) {
@@ -813,7 +915,8 @@ public:
                 if (m_near[i].kind == Korok) {
                     follow(0);
                     guideToKorok(m_near[i].index);
-                } else if (m_near[i].kind == Quest) tsl::changeTo<QuestGui>(m_near[i].index);
+                } else if (m_near[i].kind == Voice) tsl::changeTo<VoiceGui>(m_near[i].index);
+                else if (m_near[i].kind == Quest) tsl::changeTo<QuestGui>(m_near[i].index);
                 else tsl::changeTo<ChestGui>(uint16_t(m_near[i].index), int(Settings::Anything));
                 return true;
             });
@@ -835,6 +938,11 @@ public:
                     const koroks::Korok &k = g_model.korokTable.all[h.index];
                     if (!g_settings.skips.has(koroks::key(k))) m_near.push_back({Korok, h.index, h.dist, at(k), int(k.layer)});
                 }
+            if (g_settings.nearVoices)
+                for (const voices::Hit &h : voices::nearest(g_model.voiceTable, g_model.voicesLeft, g_model.pos, m_rows.size() + g_settings.skips.keys().size(), layer)) {
+                    const voices::Voice &v = g_model.voiceTable.all[h.index];
+                    if (!g_settings.skips.has(voices::key(h.index))) m_near.push_back({Voice, h.index, h.dist, at(v), int(v.layer)});
+                }
             m_leads.find(g_model.questTable, g_model.questState, layer, g_settings.skips);
             for (size_t i = 0; g_settings.nearQuests && i < m_leads.spots.size(); i++) { // each quest once, at its closest place
                 const quests::Place &p = *m_leads.spots[i].at;
@@ -852,13 +960,16 @@ public:
                 continue;
             }
             const Near &n = m_near[i];
-            m_rows[i]->setText(n.kind == Korok ? std::string(g_model.korokTable.name(n.index)) : n.kind == Quest ? std::string("Quest: ") + g_model.questName(n.index) : g_model.table.text(g_model.table.all[n.index].name));
+            m_rows[i]->setText(n.kind == Korok ? std::string(g_model.korokTable.name(n.index))
+                             : n.kind == Voice ? std::string("Voice: ") + g_model.voiceTable.text(g_model.voiceTable.all[n.index].nameOff)
+                             : n.kind == Quest ? std::string("Quest: ") + g_model.questName(n.index)
+                             : g_model.table.text(g_model.table.all[n.index].name));
             m_rows[i]->setValue(acrossText(n.at) + (layer < 0 ? std::string(" ") + LayerName[n.layer] : ""));
         }
     }
 
 private:
-    enum Kind { Chest, Quest, Korok };
+    enum Kind { Chest, Quest, Korok, Voice };
     struct Near { Kind kind; int index; float dist; chests::Vec3 at; int layer; };
     std::vector<tsl::elm::ListItem *> m_rows;
     std::vector<Near> m_near;
@@ -1030,6 +1141,66 @@ private:
     Every m_every;
 };
 
+class VoicesGui : public tsl::Gui {
+public:
+    tsl::elm::Element *createUI() override {
+        auto *frame = new tsl::elm::OverlayFrame("Link Notes", "Voice Memories");
+        auto *list = new tsl::elm::List();
+        list->addItem(m_count = new tsl::elm::CategoryHeader("Voice Memories"));
+        auto *go = new tsl::elm::ListItem("Follow the closest voice memory");
+        go->setClickListener([](u64 keys) {
+            if (!(keys & HidNpadButton_A)) return false;
+            g_model.unpin();
+            follow(0, Settings::Voices);
+            startGps();
+            return true;
+        });
+        list->addItem(go);
+        m_skip = std::make_unique<SkipRow>(list);
+        for (size_t i = 0; i < Rows; i++) {
+            m_rows[i] = new tsl::elm::ListItem("-");
+            m_rows[i]->setClickListener([this, i](u64 keys) {
+                if (!(keys & HidNpadButton_A) || i >= m_hits.size()) return false;
+                tsl::changeTo<VoiceGui>(m_hits[i].index);
+                return true;
+            });
+            list->addItem(m_rows[i]);
+        }
+        refresh();
+        frame->setContent(list);
+        return frame;
+    }
+
+    void update() override {
+        g_model.poll();
+        if (m_every.due()) refresh();
+    }
+
+private:
+    void refresh() {
+        const voices::Table &t = g_model.voiceTable;
+        const int layer = layerFilter();
+        m_skip->refresh();
+        m_hits.clear();
+        if (g_model.havePos()) m_hits = voices::nearest(t, g_model.voicesLeft, g_model.pos, Rows, layer);
+        for (size_t i = 0; i < Rows; i++) {
+            const voices::Voice *v = i < m_hits.size() ? &t.all[m_hits[i].index] : nullptr;
+            m_rows[i]->setText(v ? t.text(v->nameOff) : "-");
+            m_rows[i]->setValue(v ? acrossText(at(*v)) + "  " + heightText(at(*v)) + (layer < 0 ? std::string(" ") + LayerName[v->layer] : "") : "");
+        }
+        if (!g_model.haveVoices) return m_count->setText("Voice data missing");
+        const size_t all = g_model.voicesLeft.size();
+        const size_t here = std::count_if(g_model.voicesLeft.begin(), g_model.voicesLeft.end(), [&](uint16_t i) { return layer < 0 || int(t.all[i].layer) == layer; });
+        m_count->setText(std::to_string(here) + " left" + (here == all ? "" : std::string(" ") + LayerPhrase[layer] + ", " + std::to_string(all) + " in all"));
+    }
+
+    tsl::elm::CategoryHeader *m_count = nullptr;
+    tsl::elm::ListItem *m_rows[Rows] = {};
+    std::vector<voices::Hit> m_hits;
+    std::unique_ptr<SkipRow> m_skip;
+    Every m_every;
+};
+
 class MainGui : public tsl::Gui {
 public:
     tsl::elm::Element *createUI() override {
@@ -1047,6 +1218,7 @@ public:
         list->addItem(m_stop = link("-", [this] { follow(0); showGoal(); }));
         list->addItem(new tsl::elm::CategoryHeader("Find"));
         list->addItem(m_quests = link("Quests", [] { tsl::changeTo<QuestsGui>(); }));
+        list->addItem(m_voices = link("Voice Memories", [] { tsl::changeTo<VoicesGui>(); }));
         list->addItem(m_koroks = link("Koroks", [] { tsl::changeTo<KoroksGui>(); }));
         for (int k : {6, 1, 2, 3, 4, 5, 0}) // all chests last
             list->addItem(m_sections[k] = link(Sections[k].title, [k] { tsl::changeTo<SectionGui>(k); }));
@@ -1073,6 +1245,7 @@ public:
         }
         for (int k = 0; g_model.haveState && k < chests::KindCount; k++) m_sections[k]->setValue(std::to_string(g_model.openOf[k].size()) + " left");
         if (g_model.haveState) m_koroks->setValue(g_model.haveKoroks ? std::to_string(g_model.koroksLeft.size()) + " left" : missing());
+        if (g_model.haveVoices) m_voices->setValue(std::to_string(g_model.voicesLeft.size()) + " left");
         m_rows->refresh();
     }
 
@@ -1087,10 +1260,11 @@ private:
         const int quest = followedQuest();
         const bool any = g_settings.only == Settings::Anything;
         const bool koroks = g_settings.only == Settings::Koroks;
+        const bool voicesOnly = g_settings.only == Settings::Voices;
         const auto &section = Sections[g_settings.chestKind()];
-        m_gps->setValue(quest >= 0 ? "to the quest" : any ? (on == Settings::NearCount ? "to whatever is closest" : "to the closest you chose") : std::string("to the closest ") + (koroks ? "korok" : section.one));
+        m_gps->setValue(quest >= 0 ? "to the quest" : any ? (on == Settings::NearCount ? "to whatever is closest" : "to the closest you chose") : std::string("to the closest ") + (voicesOnly ? "voice memory" : koroks ? "korok" : section.one));
         m_stop->setText(quest >= 0 ? std::string("Stop: ") + g_model.questName(quest)
-                        : any ? "Nothing special followed" : std::string("Stop: only ") + (koroks ? "koroks" : section.many));
+                        : any ? "Nothing special followed" : std::string("Stop: only ") + (voicesOnly ? "voice memories" : koroks ? "koroks" : section.many));
     }
 
     template <typename F>
@@ -1105,7 +1279,7 @@ private:
     }
 
     tsl::elm::CategoryHeader *m_status = nullptr;
-    tsl::elm::ListItem *m_gps = nullptr, *m_stop = nullptr, *m_back = nullptr, *m_near = nullptr, *m_quests = nullptr, *m_koroks = nullptr, *m_sections[chests::KindCount] = {};
+    tsl::elm::ListItem *m_gps = nullptr, *m_stop = nullptr, *m_back = nullptr, *m_near = nullptr, *m_quests = nullptr, *m_voices = nullptr, *m_koroks = nullptr, *m_sections[chests::KindCount] = {};
     std::unique_ptr<NearRows> m_rows;
     std::unique_ptr<SkipRow> m_skip;
     Every m_every;
@@ -1115,8 +1289,10 @@ class ChestOverlay : public tsl::Overlay {
 public:
     void initServices() override {
         g_settings.load();
+        g_settings.loadVoices(g_model.voiceState);
         g_settings.onShared = [] { g_model.send(g_settings.shared); };
         g_model.onChoice = lookAtChoice;
+        g_model.onVoices = [](const LnVoicePacket &, int) { g_settings.saveVoices(g_model.voiceState); };
         g_model.init();
     }
     void exitServices() override { g_model.exit(); }

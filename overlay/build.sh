@@ -13,6 +13,7 @@ KAIHEN=${LIBKAIHEN:-../../ultrahand-update-20261222/src/libkaihen}
 python3 tools/build_chests.py --bin data/chests.bin
 python3 tools/build_quests.py --bin data/quests.bin
 python3 tools/build_koroks.py --bin data/koroks.bin
+python3 tools/build_voices.py --bin data/voices.bin
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/lib/libultrahand" "$stage/link"

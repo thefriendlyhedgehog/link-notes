@@ -6,6 +6,7 @@
 #include "chests.hpp"
 #include "lists.hpp"
 #include "repaint.hpp"
+#include "voices.hpp"
 using namespace chests;
 
 static Chest at(uint64_t id, float x, float z, uint8_t layer = LnLayer_Surface) { return {id, x, 0, z, 0, 0, 0, layer, 0, 0, 0, {}, 0, 0}; }
@@ -58,8 +59,61 @@ static void matching() {
     }
 }
 
+static void voice_tests() {
+    // Minimal LNVM binary with 2 voices: Rauru #1 (sky), Zelda #1 (surface)
+    std::vector<uint8_t> buf;
+    auto push = [&](const void *p, size_t n) {
+        const auto *b = reinterpret_cast<const uint8_t *>(p);
+        buf.insert(buf.end(), b, b + n);
+    };
+    const std::string pool = std::string("\0", 1) + "Sacred Tree" + '\0' + "Great Sky" + '\0' + "Gates" + '\0' + "Castle" + '\0';
+    const voices::FileHeader h{{'L', 'N', 'V', 'M'}, 2, uint16_t(pool.size())};
+    const voices::Voice v0{10, 1500, 20, 1, 13, LnLayer_Sky, 0, 1, 0};
+    const voices::Voice v1{100, 50, -200, 23, 29, LnLayer_Surface, 1, 1, 0};
+    push(&h, sizeof(h));
+    push(&v0, sizeof(v0));
+    push(&v1, sizeof(v1));
+    push(pool.data(), pool.size());
+
+    voices::Table tbl;
+    assert(tbl.load(buf.data(), buf.size()));
+    assert(tbl.all.size() == 2);
+    assert(std::string(tbl.text(tbl.all[0].nameOff)) == "Sacred Tree");
+    assert(std::string(voices::Table::speakerName(tbl.all[1].speaker)) == "Zelda");
+    assert(voices::key(5) == (0x564f4943ULL << 32 | 5u));
+
+    voices::State st;
+    assert(st.rev == 0 && st.left(tbl).size() == 2);
+    st.toggle(0);
+    assert(st.isHeard(0) && st.rev == 1 && st.left(tbl).size() == 1);
+    st.toggle(0);
+    assert(!st.isHeard(0) && st.rev == 3 && st.left(tbl).size() == 2);
+
+    LnVoicePacket pkt{};
+    pkt.magic = LN_VOICE_MAGIC;
+    pkt.rev = 4;
+    pkt.heard[0] = 0x2u; // bit 1 freshly set
+    int fresh = -1;
+    assert(st.take(pkt, fresh) && fresh == 1 && st.rev == 4 && st.isHeard(1));
+    assert(!st.take(pkt, fresh)); // older/equal rev ignored
+
+    LnVoicePacket out{};
+    st.pack(out, 0x12345678u);
+    assert(ln_voice_ok(&out, sizeof(out)) && out.cookie == 0x12345678u && out.rev == 4);
+
+    voices::Guide guide;
+    const auto allIdx = std::vector<uint16_t>{0, 1};
+    assert(guide.pick(tbl, allIdx, {0, 0, 0}, LnLayer_Surface) == 1);
+    guide.pin(0);
+    assert(guide.pick(tbl, allIdx, {100, 50, -200}, LnLayer_Surface) == 0);
+    guide.unpin();
+    assert(guide.pick(tbl, allIdx, {100, 50, -200}, LnLayer_Surface) == 1);
+    puts("ok voice memories table, sync, and guide");
+}
+
 int main() {
     matching();
+    voice_tests();
     const float quarter = 1.5707963f;
     assert(near(heading({0, 0, -1}), 0) && near(heading({1, 0, 0}), quarter) && near(heading({0, 0, 1}), 2 * quarter));
     assert(near(heading({0, 1, 0}), 0)); // looking straight up: no usable direction

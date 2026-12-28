@@ -102,9 +102,9 @@ def check(choice, tmp: Path) -> None:
         assert rev or got[0] == "0"
         assert not rev or got[:5] == [str(x) for x in (rev, goal, only, kinds, len(skips))] and got[7:] == [f"{k:016x}" for k in skips], got
 
-    same(0, 0, 0, 255, [])                                   # nothing chosen: nothing changes
+    same(0, 0, 0, 511, [])                                   # nothing chosen: nothing changes
     assert choice.change({"goal": 0xFEDCBA98}) and not choice.change({"goal": 0xFEDCBA98})
-    same(2, 0xFEDCBA98, 0, 255, [])                          # app to Switch
+    same(2, 0xFEDCBA98, 0, 511, [])                          # app to Switch
     big = 0xF123456789ABCDEF
     overlay(f"c 0 3 5 {big}")
     same(3, 0, 3, 5, [big])                                  # Switch to app
@@ -134,8 +134,8 @@ def check(choice, tmp: Path) -> None:
     bridge = game[0] = Program(str(tmp / "bridge"), TOKEN)
     same(22, 8, 0, 1, many)
     # Bad input is refused
-    for bad in ({"goal": -1}, {"only": 9}, {"kinds": 256}, {"skips": ["x"]}, {"skips": ["A" * 16]}, {"goal": 1 << 32},
-                {"skip": "x"}, {"skip": key(3), "skips": []}, {"unskip": ""}, {"unskip": 5}, {"on": 256}, {"off": -1}, {"on": 2, "kinds": 0}):
+    for bad in ({"goal": -1}, {"only": 10}, {"kinds": 512}, {"skips": ["x"]}, {"skips": ["A" * 16]}, {"goal": 1 << 32},
+                {"skip": "x"}, {"skip": key(3), "skips": []}, {"unskip": ""}, {"unskip": 5}, {"on": 512}, {"off": -1}, {"on": 2, "kinds": 0}):
         before = choice.json()
         try:
             choice.change(bad)
@@ -147,14 +147,37 @@ def check(choice, tmp: Path) -> None:
     s.bind(("127.0.0.1", 0)); s.settimeout(1)
     bridge(f"p {s.getsockname()[1]}")
     _, addr = s.recvfrom(4096)
-    good = f"LNCHOICE\ntoken={TOKEN}\nrev=64\ngoal=1\nonly=0\nkinds=1\nskips=\n"
-    for bad in (good.replace(TOKEN, "b" * 64), good.replace(TOKEN, TOKEN + "a"), good.replace(TOKEN, "a"), good.replace("only=0", "only=9"),
+    good = f"LNCHOICE\ntoken={TOKEN}\nrev=64\ngoal=1\nonly=9\nkinds=1ff\nskips=\n"
+    for bad in (good.replace(TOKEN, "b" * 64), good.replace(TOKEN, TOKEN + "a"), good.replace(TOKEN, "a"), good.replace("only=9", "only=10"),
                 good.replace("rev=64\n", ""), good.replace("rev=64", "rev=1"), "LNCH" + "\0" * 40, "LNWANT\ntoken=x\n", "ZNPAIR\n" + good):
         s.sendto(bad.encode(), addr)
         time.sleep(0.01)
         assert bridge(f"r {phone.port}")[0] == "22", bad
     s.sendto(good.encode(), addr); time.sleep(0.01)
-    assert bridge(f"r {phone.port}")[:4] == ["100", "1", "0", "1"]
+    assert bridge(f"r {phone.port}")[:4] == ["100", "1", "9", "511"]
+    # Voice packet relay (phone -> bridge -> overlay)
+    heard_hex = "00000003" + "00000000" * 6 + "00000080"
+    vgood = f"LNVOICE\ntoken={TOKEN}\nrev=4\nheard={heard_hex}\n"
+    for vbad in (vgood.replace(TOKEN, "b" * 64), vgood.replace("heard=" + heard_hex, "heard=123"), "LNVWANT\ntoken=x\n"):
+        s.sendto(vbad.encode(), addr)
+        time.sleep(0.01)
+        bridge(f"r {phone.port}")
+    s.sendto(vgood.encode(), addr)
+    time.sleep(0.01)
+    bridge(f"r {phone.port}")
+    vsock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    vsock.bind(("127.0.0.1", 0)); vsock.settimeout(1)
+    bridge(f"v {vsock.getsockname()[1]}")
+    import struct
+    raw, _ = vsock.recvfrom(1024)
+    magic, _cookie, vrev, *words = struct.unpack("<3I8I", raw)
+    assert magic == 0x4d564e4c and vrev == 4 and words[0] == 3 and words[7] == 0x80, (magic, vrev, words)
+    s.sendto(f"LNVWANT\ntoken={TOKEN}\n".encode(), addr)
+    time.sleep(0.01)
+    bridge(f"r {s.getsockname()[1]}")
+    vmsg, _ = s.recvfrom(1024)
+    vo = json.loads(vmsg)
+    assert vo["type"] == "voices" and vo["rev"] == 4 and vo["heard"] == heard_hex and vo["tok"] == TOKEN, vo
 
 
 def main() -> None:

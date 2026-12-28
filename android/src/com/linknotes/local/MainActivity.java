@@ -10,6 +10,9 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import org.json.JSONObject;
+import java.util.Locale;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.Manifest;
@@ -36,14 +39,53 @@ public final class MainActivity extends Activity {
     private TextToSpeech tts;
     private volatile boolean ttsReady = false;
 
+    private void dispatchTtsEvent(String type, String uttId, int start, int end) {
+        if (uttId == null || !uttId.startsWith("vm_cap_")) return;
+        runOnUiThread(() -> {
+            if (webView == null) return;
+            String js = "window.__onAndroidTtsEvent && window.__onAndroidTtsEvent("
+                    + JSONObject.quote(type) + ","
+                    + JSONObject.quote(uttId) + ","
+                    + start + "," + end + ");";
+            webView.evaluateJavascript(js, null);
+        });
+    }
+
     private final class AndroidBridge {
         @JavascriptInterface
         public void speak(String text) {
             if (text == null || text.trim().isEmpty()) return;
             runOnUiThread(() -> {
                 if (tts != null && ttsReady) {
+                    tts.setLanguage(Locale.US);
+                    tts.setPitch(1.0f);
+                    tts.setSpeechRate(1.05f);
                     tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "zn_gps");
                 }
+            });
+        }
+
+        @JavascriptInterface
+        public void speakCaption(String text, String langTag, float pitch, float rate, String uttId) {
+            if (text == null || text.trim().isEmpty()) return;
+            String cleanId = (uttId == null ? "0" : uttId).replaceAll("[^a-zA-Z0-9_-]", "");
+            if (cleanId.isEmpty()) cleanId = "0";
+            final String fullUttId = "vm_cap_" + cleanId;
+            runOnUiThread(() -> {
+                if (tts == null || !ttsReady) {
+                    dispatchTtsEvent("error", fullUttId, 0, 0);
+                    return;
+                }
+                Locale loc = (langTag != null && !langTag.trim().isEmpty() && !"auto".equalsIgnoreCase(langTag.trim()))
+                        ? Locale.forLanguageTag(langTag.trim())
+                        : Locale.getDefault();
+                if (tts.isLanguageAvailable(loc) < TextToSpeech.LANG_AVAILABLE) {
+                    loc = Locale.getDefault();
+                }
+                tts.setLanguage(loc);
+                tts.setPitch(Math.max(0.5f, Math.min(2.0f, pitch)));
+                tts.setSpeechRate(Math.max(0.5f, Math.min(2.0f, rate)));
+                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, fullUttId);
             });
         }
 
@@ -114,8 +156,40 @@ public final class MainActivity extends Activity {
         BridgeService.ensureStarted(this);
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
-                tts.setLanguage(java.util.Locale.US);
+                tts.setLanguage(Locale.US);
                 tts.setSpeechRate(1.05f);
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override
+                    public void onStart(String utteranceId) {
+                        dispatchTtsEvent("start", utteranceId, 0, 0);
+                    }
+
+                    @Override
+                    public void onRangeStart(String utteranceId, int start, int end, int frame) {
+                        dispatchTtsEvent("range", utteranceId, start, end);
+                    }
+
+                    @Override
+                    public void onDone(String utteranceId) {
+                        dispatchTtsEvent("end", utteranceId, 0, 0);
+                    }
+
+                    @Override
+                    public void onStop(String utteranceId, boolean interrupted) {
+                        dispatchTtsEvent("stop", utteranceId, 0, 0);
+                    }
+
+                    @Override
+                    @Deprecated
+                    public void onError(String utteranceId) {
+                        dispatchTtsEvent("error", utteranceId, 0, 0);
+                    }
+
+                    @Override
+                    public void onError(String utteranceId, int errorCode) {
+                        dispatchTtsEvent("error", utteranceId, 0, 0);
+                    }
+                });
                 ttsReady = true;
             }
         });

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Zelda emblem">
+  <defs>
+    <radialGradient id="zbg" cx="50%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#4e4028"/>
+      <stop offset="100%" stop-color="#19140d"/>
+    </radialGradient>
+    <linearGradient id="zgold" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fff0a8"/>
+      <stop offset="100%" stop-color="#c99a3c"/>
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="48" fill="url(#zbg)"/>
+  <circle cx="48" cy="48" r="44" fill="none" stroke="url(#zgold)" stroke-width="2" opacity="0.7"/>
+  <!-- Stylized royal wings & triad crest (original geometric SVG) -->
+  <path d="M48 24 L56 38 L40 38 Z" fill="url(#zgold)"/>
+  <path d="M40 40 L48 54 L32 54 Z" fill="url(#zgold)"/>
+  <path d="M56 40 L64 54 L48 54 Z" fill="url(#zgold)"/>
+  <path d="M18 48 C26 42 30 47 34 56 C27 56 21 53 18 48 Z" fill="url(#zgold)" opacity="0.9"/>
+  <path d="M78 48 C70 42 66 47 62 56 C69 56 75 53 78 48 Z" fill="url(#zgold)" opacity="0.9"/>
+  <path d="M26 62 Q48 74 70 62 Q58 65 48 60 Q38 65 26 62 Z" fill="url(#zgold)" opacity="0.85"/>
+  <circle cx="48" cy="69" r="3.2" fill="#ffe999"/>
+</svg>

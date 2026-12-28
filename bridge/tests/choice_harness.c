@@ -33,21 +33,40 @@ int main(int argc, char **argv) {
     while (scanf(" %c %d", &cmd, &port) == 2) {
         static char json[1536];
         if (cmd == 'p') { /* a position for the phone, then what it asked for */
-            const int n = snprintf(json, sizeof(json), "{\"type\":\"pos\",\"x\":1,\"y\":2,\"z\":3,\"ch\":%u,\"tok\":\"%s\"}", g_choice.rev, g_token);
+            const int n = snprintf(json, sizeof(json), "{\"type\":\"pos\",\"x\":1,\"y\":2,\"z\":3,\"ch\":%u,\"vr\":%u,\"tok\":\"%s\"}", g_choice.rev, g_voices.rev, g_token);
             to(fd, port, json, (u64)n);
         } else if (cmd == 'r') {
             read_inbox_locked(fd);
             if (g_choice_for_phone && g_choice.rev) to(fd, port, json, choice_json(json, sizeof(json)));
             g_choice_for_phone = 0;
+            if (g_voices_for_phone && g_voices.rev) to(fd, port, json, voice_json(json, sizeof(json)));
+            g_voices_for_phone = 0;
         } else if (cmd == 'o') { /* our copy for the overlay */
             LnChoicePacket p = g_choice;
             p.cookie = choice_cookie();
             to(fd, port, &p, LN_CHOICE_SIZE(p.count));
+        } else if (cmd == 'v') { /* our voice state for the overlay */
+            LnVoicePacket v = g_voices;
+            v.cookie = choice_cookie();
+            to(fd, port, &v, sizeof(v));
+        } else if (cmd == 'w') { /* inject an overlay voice packet back with valid cookie */
+            LnVoicePacket v = {.magic = LN_VOICE_MAGIC, .cookie = choice_cookie(), .rev = (u32)port};
+            v.heard[0] = 0x5u;
+            v.heard[7] = 0x80u;
+            struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = 0, .sin_addr.s_addr = htonl(0x7f000001)};
+            int tmp = socket(AF_INET, SOCK_DGRAM, 0);
+            struct sockaddr_in me = {.sin_family = AF_INET, .sin_port = 0, .sin_addr.s_addr = htonl(0x7f000001)};
+            bind(tmp, (struct sockaddr *)&me, sizeof(me));
+            socklen_t len = sizeof(a);
+            getsockname(fd, (struct sockaddr *)&a, &len);
+            if (a.sin_port) sendto(tmp, &v, sizeof(v), 0, (struct sockaddr *)&a, sizeof(a));
+            close(tmp);
         }
         printf("%u %u %u %u %u %u %u", g_choice.rev, g_choice.goal, g_choice.only, g_choice.kinds, g_choice.count, g_choice_for_overlay, paired);
         for (u32 i = 0; i < g_choice.count; i++) printf(" %08x%08x", g_choice.skip[i][0], g_choice.skip[i][1]);
         printf("\n");
         g_choice_for_overlay = 0;
+        g_voices_for_overlay = 0;
         fflush(stdout);
     }
     return 0;

@@ -16,7 +16,7 @@ final class Choice {
     static final int MAX_SKIPS = 64;
     private static final long U32 = 0xFFFFFFFFL;
 
-    private long rev, goal, only, kinds = 255;
+    private long rev, goal, only, kinds = 511;
     private List<String> skips = new ArrayList<>();
     private long answeredMs;
 
@@ -24,8 +24,10 @@ final class Choice {
         Choice c = new Choice();
         try {
             if (o != null) {
+                int v = o.optInt("v", 1);
                 c.set(o, o.optLong("rev", 0));
-                if (!o.has("v")) c.kinds |= 128; // from before Addison's signs had a switch: they start switched on
+                if (v < 2) c.kinds |= 128; // from before Addison's signs had a switch: they start switched on
+                if (v < 3) c.kinds |= 256; // from before Voice Memories had a switch: they start switched on
             }
         } catch (JSONException ignored) {}
         return c;
@@ -33,7 +35,7 @@ final class Choice {
 
     /** Takes the fields that `o` has. Nothing changes when one of them makes no sense. */
     private void set(JSONObject o, long newRev) throws JSONException {
-        long g = number(o, "goal", goal, U32), n = number(o, "only", only, 8), k = number(o, "kinds", kinds, 255);
+        long g = number(o, "goal", goal, U32), n = number(o, "only", only, 9), k = number(o, "kinds", kinds, 511);
         List<String> s = skips;
         if (o.has("skips")) {
             JSONArray a = o.getJSONArray("skips");

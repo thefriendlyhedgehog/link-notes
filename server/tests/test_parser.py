@@ -279,9 +279,26 @@ def test_quest_log() -> None:
     print("Quest log tests passed.")
 
 
+def test_voices_dataset() -> None:
+    voices = json.loads((ROOT / "data" / "voices.json").read_text(encoding="utf-8"))
+    assert len(voices) == 240, len(voices)
+    assert [v["index"] for v in voices] == list(range(240))
+    assert len({v["id"] for v in voices}) == 240
+    counts: dict[tuple[str, str], int] = {}
+    for v in voices:
+        counts[(v["speaker"], v["layer"])] = counts.get((v["speaker"], v["layer"]), 0) + 1
+        assert abs(v["x"]) <= 5000 and abs(v["z"]) <= 4000 and -2500 <= v["y"] <= 3500, v
+        assert v["name"].strip() and v["place"].strip(), v
+    assert counts == {("Rauru", "sky"): 35, ("Zelda", "surface"): 150, ("Master Kohga", "depths"): 55}, counts
+    r2 = next(v for v in voices if v["id"] == "rauru_002")
+    assert r2["z"] == 1650 and r2["y"] == 2403, r2
+    print("Voice dataset tests passed.")
+
+
 if __name__ == "__main__":
     test_parse_raw_and_zip()
     test_mod_overlay()
     test_quest_chests_and_stamps()
     test_moved_items()
     test_quest_log()
+    test_voices_dataset()

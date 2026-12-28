@@ -8,6 +8,7 @@
 #include "arrow.hpp"
 #include "choice.hpp"
 #include "quests.hpp"
+#include "voices.hpp"
 
 struct Settings {
     enum Corner { TopRight, BottomRight, TopLeft, BottomLeft, CornerCount };
@@ -23,16 +24,16 @@ struct Settings {
 
     bool onlyLayer = true;  // leave out chests on other layers
     // What counts when the GPS leads to whatever is closest.
-    bool nearQuests = true, nearKoroks = true;
+    bool nearQuests = true, nearKoroks = true, nearVoices = true;
     bool nearChests[chests::KindCount] = {true, true, true, true, true, true, true}; // by chests::Kind, the first is not used
-    static constexpr int NearCount = chests::KindCount + 1;
-    int nearOn() const { return nearQuests + nearKoroks + int(std::count(nearChests + 1, nearChests + chests::KindCount, true)); }
+    static constexpr int NearCount = chests::KindCount + 2;
+    int nearOn() const { return nearQuests + nearKoroks + nearVoices + int(std::count(nearChests + 1, nearChests + chests::KindCount, true)); }
     bool turnArrow = true;  // arrow is relative to where Link looks, else north is up
     int corner = TopRight;
     int style = arrow::Link;
     int color = 0;
     uint32_t goal = 0;      // flag of the quest the GPS follows, 0 = none
-    enum Follow { Anything = 0, AllChests = chests::Other + 1, Koroks, Addison, FollowCount }; // in between: one section of chests, see chests::Kind
+    enum Follow { Anything = 0, AllChests = chests::Other + 1, Koroks, Addison, Voices, FollowCount }; // in between: one section of chests, see chests::Kind
     int only = Anything;    // what the GPS leads to when it follows no quest
 
     int chestKind() const { return only == Addison ? int(chests::Addison) : only >= AllChests ? int(chests::All) : only; }
@@ -46,6 +47,7 @@ struct Settings {
         onlyLayer = get("only_layer") != "0";
         nearKoroks = get("koroks") != "0";
         nearQuests = get("near_quests") != "0";
+        nearVoices = get("near_voices") != "0";
         for (int k = 1; k < chests::KindCount; k++) nearChests[k] = get(NearKey[k]) != "0";
         turnArrow = get("turn_arrow") != "0";
         corner = number("corner", CornerCount);
@@ -67,7 +69,7 @@ struct Settings {
     static_assert(FollowCount == LN_CHOICE_ONLYS && (1 << NearCount) - 1 == LN_CHOICE_KINDS && quests::Skips::Max == LN_MAX_SKIPS);
 
     choice::Choices choices() const {
-        uint32_t kinds = nearQuests | nearKoroks << 1;
+        uint32_t kinds = nearQuests | nearKoroks << 1 | uint32_t(nearVoices) << 8;
         for (int k = 1; k < chests::KindCount; k++) kinds |= uint32_t(nearChests[k]) << (k + 1);
         return {goal, uint32_t(only), kinds, skips.keys()};
     }
@@ -76,6 +78,7 @@ struct Settings {
         only = int(c.only);
         nearQuests = c.kinds & 1;
         nearKoroks = c.kinds >> 1 & 1;
+        nearVoices = c.kinds >> 8 & 1;
         for (int k = 1; k < chests::KindCount; k++) nearChests[k] = c.kinds >> (k + 1) & 1;
         skips.clear();
         for (uint64_t key : c.skips) skips.add(key);
@@ -91,6 +94,27 @@ struct Settings {
         share();
     }
 
+    void loadVoices(voices::State &vs) const {
+        FILE *f = std::fopen(VoicesFile, "rb");
+        if (!f) return;
+        uint32_t buf[1 + LN_VOICE_WORDS];
+        if (std::fread(buf, sizeof(uint32_t), 1 + LN_VOICE_WORDS, f) == 1 + LN_VOICE_WORDS) {
+            vs.rev = buf[0];
+            std::memcpy(vs.heard, buf + 1, sizeof(vs.heard));
+        }
+        std::fclose(f);
+    }
+    void saveVoices(const voices::State &vs) const {
+        ult::createDirectory("sdmc:/config/nearest-chests/");
+        FILE *f = std::fopen(VoicesFile, "wb");
+        if (!f) return;
+        uint32_t buf[1 + LN_VOICE_WORDS];
+        buf[0] = vs.rev;
+        std::memcpy(buf + 1, vs.heard, sizeof(vs.heard));
+        std::fwrite(buf, sizeof(uint32_t), 1 + LN_VOICE_WORDS, f);
+        std::fclose(f);
+    }
+
 private:
     void share() {
         if (!shared.note(choices())) return;
@@ -101,6 +125,7 @@ private:
         set("only_layer", onlyLayer ? "1" : "0");
         set("koroks", nearKoroks ? "1" : "0");
         set("near_quests", nearQuests ? "1" : "0");
+        set("near_voices", nearVoices ? "1" : "0");
         for (int k = 1; k < chests::KindCount; k++) set(NearKey[k], nearChests[k] ? "1" : "0");
         set("turn_arrow", turnArrow ? "1" : "0");
         set("corner", std::to_string(corner));
@@ -128,6 +153,7 @@ private:
 
     static constexpr const char *NearKey[chests::KindCount] = {"", "near_outfits", "near_weapons", "near_old_maps", "near_wills", "near_other", "near_addison"};
     static constexpr const char *SkipFile = "sdmc:/config/nearest-chests/skipped.bin";
+    static constexpr const char *VoicesFile = "sdmc:/config/nearest-chests/voices.bin";
     static constexpr const char *File = "sdmc:/config/nearest-chests/config.ini";
     static constexpr const char *Section = "nearest-chests";
     static int number(const char *key, int count) { // 0 when missing or out of range

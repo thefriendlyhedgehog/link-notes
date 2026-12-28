@@ -137,6 +137,100 @@ def test_unreadable_lists(folder: Path) -> None:
     assert (folder / "data" / "notes.json.bad").read_text().startswith('[{"id": "a"') and not notes.exists()
 
 
+def test_voices_api_and_sync() -> None:
+    import io
+    import zipfile
+    from server import Choice
+
+    # Choice v3 migration adds bit 256 (Voice Memories) and accepts only=9 / kinds=511
+    old = Choice({"v": 2, "rev": 2, "goal": 0, "only": 0, "kinds": 129, "skips": []}).json()
+    assert old["kinds"] == (129 | 256), old
+    c = Choice()
+    assert c.change({"only": 9, "kinds": 511}) and c.json()["only"] == 9 and c.json()["kinds"] == 511
+
+    status, raw = ask("GET", "/api/voices")
+    assert status == 200, status
+    data = json.loads(raw)
+    assert len(data["voices"]) == 240 and data["rev"] == 0 and data["heard"] == []
+
+    # Mark heard (phone bumps rev to even)
+    status, raw = ask("POST", "/api/voices/heard", {"id": "rauru_001", "heard": True})
+    assert status == 200, status
+    h = json.loads(raw)
+    assert h["rev"] == 2 and h["heard"] == ["rauru_001"], h
+    _, lv_raw = ask("GET", "/api/live")
+    assert json.loads(lv_raw)["voice_rev"] == 2
+
+    # UDP vr mismatch gets LNVOICE reply
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        s.settimeout(1.5)
+        pos_pkt = json.dumps({"type": "pos", "x": 1, "y": 150, "z": 2, "vr": 0, "tok": TOKEN}).encode()
+        s.sendto(pos_pkt, ("127.0.0.1", UDP))
+        reply, _ = s.recvfrom(2048)
+        text = reply.decode()
+        assert text.startswith("LNVOICE\n") and "rev=2\n" in text and "heard=00000001" in text, text
+
+        # Switch sends newer odd rev with bit 1 (rauru_002) and bit 0 (rauru_001)
+        heard_hex = "00000003" + "00000000" * 7
+        vpkt = json.dumps({"type": "voices", "rev": 3, "heard": heard_hex, "tok": TOKEN}).encode()
+        s.sendto(vpkt, ("127.0.0.1", UDP))
+        time.sleep(0.15)
+    _, raw = ask("GET", "/api/voices")
+    v2 = json.loads(raw)
+    assert v2["rev"] == 3 and set(v2["heard"]) == {"rauru_001", "rauru_002"}, v2
+
+    # Synthetic .zip import (folder alias, canonical id, sequential 240, manifest, captions, zip-slip)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({
+            "name": "Test Pack",
+            "lang": "en",
+            "files": {"zelda_002": "custom/track_b.ogg"},
+            "captions": {"rauru_001": "Test caption one"},
+            "portraits": {"zelda": "portraits/zelda.png"},
+        }))
+        zf.writestr("captions.json", json.dumps({"kohga_055": "Final Kohga caption"}))
+        zf.writestr("portraits/zelda.png", b"\x89PNG\r\n\x1a\nTESTPNG")
+        zf.writestr("rauru/001.mp3", b"ID3-TEST-AUDIO-0123456789")
+        zf.writestr("zelda_001.opus", b"OggS-TEST-ZELDA")
+        zf.writestr("custom/track_b.ogg", b"OggS-MANIFEST")
+        zf.writestr("240.m4a", b"M4A-KOHGA-055")
+        zf.writestr("../evil.mp3", b"BAD")
+    zbytes = buf.getvalue()
+    status, raw = ask("POST", "/api/voices/import", zbytes, X_Filename="test-pack.zip")
+    assert status == 200, (status, raw)
+    imp = json.loads(raw)
+    assert imp["imported"] == 4 and imp["rejected"] == 1 and imp["captions"] == 2 and imp["portraits"] == 1 and imp["local_count"] == 4, imp
+
+    _, raw = ask("GET", "/api/voices")
+    v3 = json.loads(raw)
+    assert v3["portraits"] == ["zelda"], v3
+    status, port_bytes = ask("GET", "/api/voices/portrait/zelda")
+    assert status == 200 and port_bytes == b"\x89PNG\r\n\x1a\nTESTPNG"
+    status, _ = ask("GET", "/api/voices/portrait/rauru")
+    assert status == 404
+
+    # Audio GET (200) and Range request (206)
+    with socket.create_connection(("127.0.0.1", HTTP), timeout=5) as s:
+        s.sendall(f"GET /api/voices/audio/rauru_001 HTTP/1.1\r\nHost: 127.0.0.1:{HTTP}\r\nRange: bytes=0-3\r\nConnection: close\r\n\r\n".encode())
+        resp = b""
+        while chunk := s.recv(65536):
+            resp += chunk
+    head, body = resp.split(b"\r\n\r\n", 1)
+    assert b"206 Partial Content" in head and b"Accept-Ranges: bytes" in head and body == b"ID3-", (head, body)
+    status, full_audio = ask("GET", "/api/voices/audio/rauru_001")
+    assert status == 200 and full_audio == b"ID3-TEST-AUDIO-0123456789"
+
+    # Pack config validation and cleanup
+    status, _ = ask("POST", "/api/voices/config", {"base_url": "ftp://bad.example/pack"})
+    assert status == 400
+    status, raw = ask("POST", "/api/voices/config", {"base_url": "https://example.com/voices/", "pattern": "{speaker}/{num3}.opus", "auto_play": False, "replay_heard": True})
+    assert status == 200 and json.loads(raw)["base_url"] == "https://example.com/voices/"
+    status, raw = ask("DELETE", "/api/voices/pack")
+    assert status == 200 and json.loads(raw)["local_count"] == 0
+
+
 def run_all() -> list[str]:
     failed = []
     for name, test in list(globals().items()):
@@ -166,7 +260,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / "server"
         shutil.copytree(ROOT, folder, ignore=shutil.ignore_patterns(
-            "saves", "auth.json", "notes*", "itembox.json", "autobuilds*", "photos*", "live_flags.json", "__pycache__", "tests"))
+            "saves", "auth.json", "notes*", "itembox.json", "autobuilds*", "photos*", "live_flags.json", "voices", "__pycache__", "tests"))
         env = {**os.environ, "PORT": str(HTTP), "UDP_PORT": str(UDP)}
         proc = subprocess.Popen([sys.executable, "server.py"], cwd=folder, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:

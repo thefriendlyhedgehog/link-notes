@@ -72,19 +72,35 @@ typedef struct {
     unsigned int cookie;
     unsigned int rev;   /* 0 = nothing was chosen yet */
     unsigned int goal;  /* flag of the quest to follow, 0 = none */
-    unsigned int only;  /* without a quest: 0 the closest of `kinds`, 1-5 one kind of chest, 6 all chests, 7 koroks, 8 Addison's signs */
-    unsigned int kinds; /* bits: quests, koroks, outfits, weapons, old maps, Sage's Wills, other chests, Addison's signs */
+    unsigned int only;  /* without a quest: 0 the closest of `kinds`, 1-5 one kind of chest, 6 all chests, 7 koroks, 8 Addison's signs, 9 voice memories */
+    unsigned int kinds; /* bits: quests, koroks, outfits, weapons, old maps, Sage's Wills, other chests, Addison's signs, voice memories */
     unsigned int count;
     unsigned int skip[LN_MAX_SKIPS][2]; /* 64-bit keys of skipped targets, high word first; the oldest one first */
 } LnChoicePacket;
 #define LN_CHOICE_SIZE(count) (28u + 8u * (count))
-#define LN_CHOICE_ONLYS 9u
-#define LN_CHOICE_KINDS 0xffu
+#define LN_CHOICE_ONLYS 10u
+#define LN_CHOICE_KINDS 0x1ffu
 
 /* A whole packet with values that make sense. */
 static inline int ln_choice_ok(const LnChoicePacket *p, long long size) {
     return size >= 28 && p->magic == LN_CHOICE_MAGIC && p->count <= LN_MAX_SKIPS && size == (long long)LN_CHOICE_SIZE(p->count) &&
            p->only < LN_CHOICE_ONLYS && p->kinds <= LN_CHOICE_KINDS;
+}
+
+/* Which Voice Memories were heard, shared by the overlay and the phone app like LnChoicePacket. */
+#define LN_MAX_VOICES  256u
+#define LN_VOICE_WORDS (LN_MAX_VOICES / 32u)
+#define LN_VOICE_MAGIC 0x4d564e4cu /* "LNVM" */
+
+typedef struct {
+    unsigned int magic;
+    unsigned int cookie;
+    unsigned int rev;                    /* 0 = none; even = phone, odd = overlay */
+    unsigned int heard[LN_VOICE_WORDS];  /* bit i = voice memory i heard (0..239) */
+} LnVoicePacket;
+
+static inline int ln_voice_ok(const LnVoicePacket *p, long long size) {
+    return size == (long long)sizeof(LnVoicePacket) && p->magic == LN_VOICE_MAGIC;
 }
 
 typedef struct { unsigned int flag, value; } LnProgress;
