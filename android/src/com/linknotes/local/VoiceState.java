@@ -6,15 +6,18 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -26,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.Inflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -96,6 +100,13 @@ final class VoiceState {
     private final File portraitsDir;
     private final File stateFile;
     private final File packFile;
+    private final File remoteIndexFile;
+
+    private String remoteMode = "";
+    private String remoteFinalUrl = "";
+    private long remoteZipSize = 0;
+    private final Map<String, JSONObject> remoteEntries = new HashMap<>();
+    private final Map<String, Object> fetchLocks = new HashMap<>();
 
     private long rev = 0;
     private final long[] heard = new long[VOICE_WORDS];
@@ -122,6 +133,7 @@ final class VoiceState {
         this.portraitsDir = new File(storageDir, "portraits");
         this.stateFile = new File(storageDir, "voices_state.json");
         this.packFile = new File(storageDir, "pack.json");
+        this.remoteIndexFile = new File(storageDir, "remote_index.json");
         this.audioDir.mkdirs();
         this.portraitsDir.mkdirs();
         for (int i = 0; i < this.voices.length(); i++) {
@@ -174,6 +186,51 @@ final class VoiceState {
             }
         } catch (Exception e) {
             Log.w(TAG, "pack.json load failed", e);
+        }
+        try {
+            if (remoteIndexFile.isFile()) {
+                JSONObject ri = new JSONObject(readUtf8(remoteIndexFile));
+                JSONObject ent = ri.optJSONObject("entries");
+                if (ent != null) {
+                    remoteMode = ri.optString("mode", "");
+                    remoteFinalUrl = ri.optString("url", "");
+                    remoteZipSize = ri.optLong("zip_size", 0);
+                    Iterator<String> it = ent.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        JSONObject val = ent.optJSONObject(k);
+                        if (val != null) remoteEntries.put(k, val);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "remote_index.json load failed", e);
+        }
+    }
+
+    private void saveRemoteIndexLocked() {
+        try {
+            JSONObject ent = new JSONObject();
+            for (Map.Entry<String, JSONObject> e : remoteEntries.entrySet()) ent.put(e.getKey(), e.getValue());
+            JSONObject o = new JSONObject()
+                    .put("mode", remoteMode)
+                    .put("url", remoteFinalUrl)
+                    .put("zip_size", remoteZipSize)
+                    .put("entries", ent);
+            writeAtomic(remoteIndexFile, o.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.w(TAG, "remote_index.json save failed", e);
+        }
+    }
+
+    private Object getFetchLock(String id) {
+        synchronized (fetchLocks) {
+            Object lk = fetchLocks.get(id);
+            if (lk == null) {
+                lk = new Object();
+                fetchLocks.put(id, lk);
+            }
+            return lk;
         }
     }
 
@@ -282,23 +339,44 @@ final class VoiceState {
     }
 
     JSONObject setConfig(JSONObject o) throws JSONException {
+        boolean needIndex = false;
+        String url;
+        String pat;
+        JSONObject out;
         synchronized (lock) {
             if (o.has("base_url")) {
-                baseUrl = validateUrl(o.optString("base_url", ""));
+                String nu = validateUrl(o.optString("base_url", ""));
+                if (!nu.equals(baseUrl) || o.optBoolean("reindex", false)) needIndex = true;
+                baseUrl = nu;
             }
             if (o.has("pattern")) {
                 String p = o.optString("pattern", "").trim();
-                pattern = p.isEmpty() ? DEFAULT_PATTERN : p;
+                String np = p.isEmpty() ? DEFAULT_PATTERN : p;
+                if (!np.equals(pattern)) needIndex = true;
+                pattern = np;
             }
             if (o.has("auto_play")) autoPlay = o.optBoolean("auto_play", true);
             if (o.has("replay_heard")) replayHeard = o.optBoolean("replay_heard", false);
             saveStateLocked();
-            return new JSONObject()
+            url = baseUrl;
+            pat = pattern;
+            out = new JSONObject()
                     .put("base_url", baseUrl)
                     .put("pattern", pattern)
                     .put("auto_play", autoPlay)
                     .put("replay_heard", replayHeard);
         }
+        if (needIndex) {
+            JSONObject ir = indexRemoteUrl(url, pat);
+            out.put("remote_mode", ir.optString("remote_mode", ""));
+            out.put("remote_count", ir.optInt("remote_count", 0));
+        } else {
+            synchronized (lock) {
+                out.put("remote_mode", remoteMode);
+                out.put("remote_count", remoteEntries.size());
+            }
+        }
+        return out;
     }
 
     static String validateUrl(String raw) throws JSONException {
@@ -423,6 +501,10 @@ final class VoiceState {
         synchronized (lock) {
             JSONObject caps = new JSONObject();
             for (Map.Entry<String, String> e : captions.entrySet()) caps.put(e.getKey(), e.getValue());
+            List<String> rids = new ArrayList<>(remoteEntries.keySet());
+            Collections.sort(rids);
+            JSONArray remoteArr = new JSONArray();
+            for (String id : rids) remoteArr.put(id);
             JSONObject pack = new JSONObject()
                     .put("name", packName)
                     .put("lang", packLang)
@@ -435,6 +517,8 @@ final class VoiceState {
                     .put("rev", rev)
                     .put("heard", heardIdsLocked())
                     .put("local", localJson)
+                    .put("remote", remoteArr)
+                    .put("remote_mode", remoteMode)
                     .put("portraits", ports)
                     .put("captions", caps)
                     .put("pack", pack)
@@ -770,6 +854,592 @@ final class VoiceState {
         return downloadStatus();
     }
 
+    private static HttpURLConnection openFollowRedirects(String rawUrl, int connectMs, int readMs) throws Exception {
+        return openRangeFollowRedirects(rawUrl, null, connectMs, readMs);
+    }
+
+    private static HttpURLConnection openRangeFollowRedirects(String rawUrl, String rangeHeader, int connectMs, int readMs) throws Exception {
+        String current = rawUrl;
+        for (int hops = 0; hops <= 6; hops++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("User-Agent", "LinkNotes/1.6");
+            if (rangeHeader != null && !rangeHeader.isEmpty()) {
+                conn.setRequestProperty("Range", rangeHeader);
+            }
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.trim().isEmpty()) throw new Exception("Redirect missing Location");
+                URL next = new URL(new URL(current), loc.trim());
+                String proto = next.getProtocol().toLowerCase(Locale.US);
+                if (!"http".equals(proto) && !"https".equals(proto)) {
+                    throw new Exception("Unsupported redirect protocol: " + proto);
+                }
+                current = next.toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new Exception("Too many redirects");
+    }
+
+    private static int readU16LE(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
+    }
+
+    private static long readU32LE(byte[] b, int off) {
+        return (b[off] & 0xFFL)
+                | ((b[off + 1] & 0xFFL) << 8)
+                | ((b[off + 2] & 0xFFL) << 16)
+                | ((b[off + 3] & 0xFFL) << 24);
+    }
+
+    private static byte[] readAllUpTo(InputStream is, int maxBytes) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int total = 0, r;
+        while ((r = is.read(buf)) > 0) {
+            total += r;
+            if (total > maxBytes) throw new Exception("Response exceeds limit");
+            bos.write(buf, 0, r);
+        }
+        return bos.toByteArray();
+    }
+
+    private static int findEocd(byte[] tail) {
+        for (int i = tail.length - 22; i >= 0; i--) {
+            if (tail[i] == 'P' && tail[i + 1] == 'K' && tail[i + 2] == 5 && tail[i + 3] == 6) return i;
+        }
+        return -1;
+    }
+
+    private static final class RemoteCdEntry {
+        final String name;
+        final int method;
+        final long csize;
+        final long usize;
+        final int nlen;
+        final long off;
+        RemoteCdEntry(String name, int method, long csize, long usize, int nlen, long off) {
+            this.name = name; this.method = method; this.csize = csize; this.usize = usize; this.nlen = nlen; this.off = off;
+        }
+    }
+
+    private static List<RemoteCdEntry> parseZipCd(byte[] cd) {
+        List<RemoteCdEntry> out = new ArrayList<>();
+        int pos = 0;
+        while (pos + 46 <= cd.length) {
+            if (cd[pos] != 'P' || cd[pos + 1] != 'K' || cd[pos + 2] != 1 || cd[pos + 3] != 2) break;
+            int method = readU16LE(cd, pos + 10);
+            long csize = readU32LE(cd, pos + 20);
+            long usize = readU32LE(cd, pos + 24);
+            int nlen = readU16LE(cd, pos + 28);
+            int elen = readU16LE(cd, pos + 30);
+            int clen = readU16LE(cd, pos + 32);
+            long off = readU32LE(cd, pos + 42);
+            if (pos + 46 + nlen + elen + clen > cd.length) break;
+            String name = new String(cd, pos + 46, nlen, StandardCharsets.UTF_8);
+            out.add(new RemoteCdEntry(name, method, csize, usize, nlen, off));
+            pos += 46 + nlen + elen + clen;
+        }
+        return out;
+    }
+
+    private static byte[] fetchRemoteZipEntry(String url, long zipSize, long off, long csize, int nlen, int method, int maxBytes) throws Exception {
+        if (csize <= 0 || csize > maxBytes) throw new Exception("Entry size out of range");
+        long endByte = Math.min(zipSize - 1, off + 30L + nlen + 512L + csize - 1L);
+        HttpURLConnection conn = openRangeFollowRedirects(url, "bytes=" + off + "-" + endByte, 15000, 25000);
+        byte[] buf;
+        try {
+            if (conn.getResponseCode() != 206) throw new Exception("Expected 206, got " + conn.getResponseCode());
+            try (InputStream is = conn.getInputStream()) {
+                buf = readAllUpTo(is, (int) Math.min(maxBytes + 4096L, Integer.MAX_VALUE - 16));
+            }
+        } finally {
+            conn.disconnect();
+        }
+        if (buf.length < 30 || !isZipMagic(buf, 4)) throw new Exception("Invalid local zip header");
+        int lnlen = readU16LE(buf, 26);
+        int lelen = readU16LE(buf, 28);
+        int dataStart = 30 + lnlen + lelen;
+        byte[] comp;
+        if (dataStart + csize <= buf.length) {
+            comp = new byte[(int) csize];
+            System.arraycopy(buf, dataStart, comp, 0, (int) csize);
+        } else {
+            long d0 = off + dataStart;
+            long d1 = Math.min(zipSize - 1, d0 + csize - 1L);
+            HttpURLConnection dconn = openRangeFollowRedirects(url, "bytes=" + d0 + "-" + d1, 15000, 25000);
+            try {
+                if (dconn.getResponseCode() != 206) throw new Exception("Expected 206, got " + dconn.getResponseCode());
+                try (InputStream is = dconn.getInputStream()) {
+                    comp = readAllUpTo(is, maxBytes);
+                }
+            } finally {
+                dconn.disconnect();
+            }
+        }
+        if (comp.length < csize) throw new Exception("Truncated zip entry");
+        if (method == 0) return comp;
+        if (method == 8) {
+            Inflater inf = new Inflater(true);
+            try {
+                inf.setInput(comp, 0, (int) csize);
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] outBuf = new byte[16384];
+                int total = 0;
+                while (!inf.finished()) {
+                    int n = inf.inflate(outBuf);
+                    if (n == 0) {
+                        if (inf.needsInput() || inf.needsDictionary()) break;
+                    } else {
+                        total += n;
+                        if (total > maxBytes) throw new Exception("Decompressed entry exceeds limit");
+                        bos.write(outBuf, 0, n);
+                    }
+                }
+                return bos.toByteArray();
+            } finally {
+                inf.end();
+            }
+        }
+        throw new Exception("Unsupported zip method " + method);
+    }
+
+    JSONObject indexRemoteUrl(String url, String pat) throws JSONException {
+        if (url == null || url.trim().isEmpty()) {
+            synchronized (lock) {
+                remoteMode = "";
+                remoteFinalUrl = "";
+                remoteZipSize = 0;
+                remoteEntries.clear();
+                remoteIndexFile.delete();
+            }
+            return new JSONObject().put("remote_mode", "").put("remote_count", 0);
+        }
+
+        String lowPath = url.split("\\?", 2)[0].toLowerCase(Locale.US);
+        // 1) Try HTTP Range tail probe for remote .zip (or extensionless redirect to .zip)
+        if (!lowPath.endsWith(".json")) {
+            HttpURLConnection rconn = null;
+            try {
+                rconn = openRangeFollowRedirects(url, "bytes=-65536", 15000, 15000);
+                int status = rconn.getResponseCode();
+                String finalUrl = rconn.getURL().toString();
+                String ct = String.valueOf(rconn.getContentType()).toLowerCase(Locale.US);
+                String cd = String.valueOf(rconn.getHeaderField("Content-Disposition")).toLowerCase(Locale.US);
+                String cr = rconn.getHeaderField("Content-Range");
+                if (status == 206 && cr != null && cr.contains("/")) {
+                    String totalStr = cr.substring(cr.lastIndexOf('/') + 1).trim();
+                    long zipSize = Long.parseLong(totalStr);
+                    byte[] tail;
+                    try (InputStream is = rconn.getInputStream()) {
+                        tail = readAllUpTo(is, 65536 + 1024);
+                    }
+                    rconn.disconnect();
+                    rconn = null;
+                    int eocdPos = findEocd(tail);
+                    if (eocdPos >= 0 && eocdPos + 22 <= tail.length) {
+                        long cdSize = readU32LE(tail, eocdPos + 12);
+                        long cdOff = readU32LE(tail, eocdPos + 16);
+                        if (cdSize != 0xFFFFFFFFL && cdOff != 0xFFFFFFFFL && cdSize > 0 && cdSize <= 8L * 1024L * 1024L) {
+                            byte[] cdBytes;
+                            long tailStart = Math.max(0L, zipSize - tail.length);
+                            if (cdOff >= tailStart && (cdOff - tailStart + cdSize) <= tail.length) {
+                                cdBytes = new byte[(int) cdSize];
+                                System.arraycopy(tail, (int) (cdOff - tailStart), cdBytes, 0, (int) cdSize);
+                            } else {
+                                HttpURLConnection cdConn = openRangeFollowRedirects(finalUrl, "bytes=" + cdOff + "-" + (cdOff + cdSize - 1L), 15000, 20000);
+                                try {
+                                    if (cdConn.getResponseCode() != 206) throw new Exception("CD range failed");
+                                    try (InputStream is = cdConn.getInputStream()) {
+                                        cdBytes = readAllUpTo(is, (int) cdSize);
+                                    }
+                                } finally {
+                                    cdConn.disconnect();
+                                }
+                            }
+                            List<RemoteCdEntry> rawEntries = parseZipCd(cdBytes);
+                            if (!rawEntries.isEmpty()) {
+                                Map<String, String> manifestRev = new HashMap<>();
+                                Map<String, String> manifestPortsRev = new HashMap<>();
+                                Map<String, String> newCaps = new HashMap<>();
+                                String newName = "", newLang = "";
+
+                                for (RemoteCdEntry e : rawEntries) {
+                                    String norm = normRel(e.name);
+                                    if (norm.contains("__MACOSX/") || !isSafeRel(e.name)) continue;
+                                    String base = (norm.contains("/") ? norm.substring(norm.lastIndexOf('/') + 1) : norm).toLowerCase(Locale.US);
+                                    if ("manifest.json".equals(base) && e.csize <= 2L * 1024L * 1024L) {
+                                        try {
+                                            byte[] mb = fetchRemoteZipEntry(finalUrl, zipSize, e.off, e.csize, e.nlen, e.method, 2 * 1024 * 1024);
+                                            JSONObject m = new JSONObject(new String(mb, StandardCharsets.UTF_8));
+                                            String mn = m.optString("name", "");
+                                            String ml = m.optString("lang", "");
+                                            if (!mn.isEmpty()) newName = mn;
+                                            if (!ml.isEmpty()) newLang = ml;
+                                            JSONObject files = m.optJSONObject("files");
+                                            if (files != null) {
+                                                Iterator<String> it = files.keys();
+                                                while (it.hasNext()) {
+                                                    String vid = it.next();
+                                                    if (validIds.contains(vid)) {
+                                                        String rn = normRel(files.optString(vid, "")).toLowerCase(Locale.US);
+                                                        manifestRev.put(rn, vid);
+                                                        int sl = rn.lastIndexOf('/');
+                                                        manifestRev.put(sl >= 0 ? rn.substring(sl + 1) : rn, vid);
+                                                    }
+                                                }
+                                            }
+                                            JSONObject c = m.optJSONObject("captions");
+                                            if (c != null) {
+                                                Iterator<String> it = c.keys();
+                                                while (it.hasNext()) {
+                                                    String vid = it.next();
+                                                    if (validIds.contains(vid)) newCaps.put(vid, c.optString(vid, ""));
+                                                }
+                                            }
+                                            JSONObject pmap = m.optJSONObject("portraits");
+                                            if (pmap != null) {
+                                                Iterator<String> it = pmap.keys();
+                                                while (it.hasNext()) {
+                                                    String spKey = it.next();
+                                                    String csp = PORTRAIT_SPEAKER_ALIAS.get(spKey.trim().toLowerCase(Locale.US));
+                                                    if (csp != null) {
+                                                        String rn = normRel(pmap.optString(spKey, "")).toLowerCase(Locale.US);
+                                                        manifestPortsRev.put(rn, csp);
+                                                        int sl = rn.lastIndexOf('/');
+                                                        manifestPortsRev.put(sl >= 0 ? rn.substring(sl + 1) : rn, csp);
+                                                    }
+                                                }
+                                            }
+                                        } catch (Exception ignored) {}
+                                    } else if ("captions.json".equals(base) && e.csize <= 2L * 1024L * 1024L) {
+                                        try {
+                                            byte[] cb = fetchRemoteZipEntry(finalUrl, zipSize, e.off, e.csize, e.nlen, e.method, 2 * 1024 * 1024);
+                                            JSONObject c = new JSONObject(new String(cb, StandardCharsets.UTF_8));
+                                            Iterator<String> it = c.keys();
+                                            while (it.hasNext()) {
+                                                String vid = it.next();
+                                                if (validIds.contains(vid)) newCaps.put(vid, c.optString(vid, ""));
+                                            }
+                                        } catch (Exception ignored) {}
+                                    }
+                                }
+
+                                Map<String, JSONObject> indexed = new HashMap<>();
+                                for (RemoteCdEntry e : rawEntries) {
+                                    if (e.name.endsWith("/") || !isSafeRel(e.name)) continue;
+                                    String norm = normRel(e.name);
+                                    String base = (norm.contains("/") ? norm.substring(norm.lastIndexOf('/') + 1) : norm).toLowerCase(Locale.US);
+                                    if ("manifest.json".equals(base) || "captions.json".equals(base) || norm.contains("__MACOSX/")) continue;
+                                    String[] pres = resolvePortraitSpeaker(e.name, manifestPortsRev);
+                                    if (pres != null && e.csize <= MAX_PORTRAIT_BYTES) {
+                                        try {
+                                            byte[] pb = fetchRemoteZipEntry(finalUrl, zipSize, e.off, e.csize, e.nlen, e.method, (int) MAX_PORTRAIT_BYTES);
+                                            if (pb.length > 0) {
+                                                File tmpP = new File(portraitsDir, pres[0] + pres[1] + ".tmp");
+                                                try (FileOutputStream out = new FileOutputStream(tmpP)) { out.write(pb); }
+                                                storePortraitFile(pres[0], pres[1], tmpP);
+                                            }
+                                        } catch (Exception ignored) {}
+                                        continue;
+                                    }
+                                    String[] res = resolveVoiceId(e.name, manifestRev);
+                                    if (res != null && (e.method == 0 || e.method == 8) && e.csize > 0 && e.csize <= MAX_ENTRY_BYTES) {
+                                        indexed.put(res[0], new JSONObject()
+                                                .put("type", "zip")
+                                                .put("off", e.off)
+                                                .put("csize", e.csize)
+                                                .put("usize", e.usize)
+                                                .put("method", e.method)
+                                                .put("nlen", e.nlen)
+                                                .put("ext", res[1]));
+                                    }
+                                }
+                                if (!indexed.isEmpty()) {
+                                    synchronized (lock) {
+                                        if (!newName.isEmpty()) packName = newName;
+                                        if (!newLang.isEmpty()) packLang = newLang;
+                                        if (!newCaps.isEmpty()) captions.putAll(newCaps);
+                                        if (!newName.isEmpty() || !newLang.isEmpty() || !newCaps.isEmpty()) savePackLocked();
+                                        remoteMode = "zip_range";
+                                        remoteFinalUrl = finalUrl;
+                                        remoteZipSize = zipSize;
+                                        remoteEntries.clear();
+                                        remoteEntries.putAll(indexed);
+                                        saveRemoteIndexLocked();
+                                    }
+                                    return new JSONObject().put("remote_mode", "zip_range").put("remote_count", indexed.size());
+                                }
+                            }
+                        }
+                    }
+                } else if (status == 200 && (lowPath.endsWith(".zip") || ct.contains("zip") || cd.contains(".zip"))) {
+                    synchronized (lock) {
+                        remoteMode = "zip_download_only";
+                        remoteFinalUrl = finalUrl;
+                        remoteZipSize = 0;
+                        remoteEntries.clear();
+                        saveRemoteIndexLocked();
+                    }
+                    return new JSONObject().put("remote_mode", "zip_download_only").put("remote_count", 0);
+                }
+            } catch (Exception ignored) {
+                if (lowPath.endsWith(".zip")) {
+                    synchronized (lock) {
+                        remoteMode = "zip_download_only";
+                        remoteFinalUrl = url;
+                        remoteZipSize = 0;
+                        remoteEntries.clear();
+                        saveRemoteIndexLocked();
+                    }
+                    return new JSONObject().put("remote_mode", "zip_download_only").put("remote_count", 0);
+                }
+            } finally {
+                if (rconn != null) rconn.disconnect();
+            }
+        }
+
+        if (lowPath.endsWith(".zip")) {
+            synchronized (lock) {
+                remoteMode = "zip_download_only";
+                remoteFinalUrl = url;
+                remoteZipSize = 0;
+                remoteEntries.clear();
+                saveRemoteIndexLocked();
+            }
+            return new JSONObject().put("remote_mode", "zip_download_only").put("remote_count", 0);
+        }
+
+        // 2) Manifest or folder URL
+        String manifestUrl = lowPath.endsWith(".json") ? url : (url.replaceAll("/+$", "") + "/manifest.json");
+        String base = lowPath.endsWith(".json") ? url.substring(0, url.lastIndexOf('/') + 1) : (url.replaceAll("/+$", "") + "/");
+        JSONObject manifest = null;
+        HttpURLConnection mconn = null;
+        try {
+            mconn = openFollowRedirects(manifestUrl, 15000, 15000);
+            if (mconn.getResponseCode() == 200) {
+                try (InputStream is = mconn.getInputStream()) {
+                    JSONObject parsed = new JSONObject(readUtf8Stream(is, 2 * 1024 * 1024));
+                    if (parsed.optJSONObject("files") != null) manifest = parsed;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (mconn != null) mconn.disconnect();
+        }
+
+        Map<String, JSONObject> indexed = new HashMap<>();
+        if (manifest != null) {
+            boolean hasInlineCaps = manifest.optJSONObject("captions") != null;
+            synchronized (lock) {
+                String mn = manifest.optString("name", "");
+                String ml = manifest.optString("lang", "");
+                if (!mn.isEmpty()) packName = mn;
+                if (!ml.isEmpty()) packLang = ml;
+                JSONObject c = manifest.optJSONObject("captions");
+                if (c != null) {
+                    Iterator<String> it = c.keys();
+                    while (it.hasNext()) {
+                        String vid = it.next();
+                        if (validIds.contains(vid)) captions.put(vid, c.optString(vid, ""));
+                    }
+                }
+                savePackLocked();
+            }
+            if (!hasInlineCaps) {
+                HttpURLConnection cconn = null;
+                try {
+                    cconn = openFollowRedirects(base + "captions.json", 15000, 15000);
+                    if (cconn.getResponseCode() == 200) {
+                        try (InputStream is = cconn.getInputStream()) {
+                            JSONObject c = new JSONObject(readUtf8Stream(is, 2 * 1024 * 1024));
+                            synchronized (lock) {
+                                Iterator<String> it = c.keys();
+                                while (it.hasNext()) {
+                                    String vid = it.next();
+                                    if (validIds.contains(vid)) captions.put(vid, c.optString(vid, ""));
+                                }
+                                savePackLocked();
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (cconn != null) cconn.disconnect();
+                }
+            }
+            JSONObject pmap = manifest.optJSONObject("portraits");
+            if (pmap != null) {
+                Iterator<String> pit = pmap.keys();
+                while (pit.hasNext()) {
+                    String spKey = pit.next();
+                    String csp = PORTRAIT_SPEAKER_ALIAS.get(spKey.trim().toLowerCase(Locale.US));
+                    String prel = pmap.optString(spKey, "");
+                    if (csp == null || prel.isEmpty()) continue;
+                    String pUrl;
+                    try {
+                        pUrl = (prel.startsWith("http://") || prel.startsWith("https://")) ? prel : base + encodePath(prel.replaceFirst("^/+", ""));
+                    } catch (Exception e) { continue; }
+                    String cleanP = prel.split("\\?", 2)[0];
+                    int pdot = cleanP.lastIndexOf('.');
+                    String pext = pdot >= 0 ? cleanP.substring(pdot).toLowerCase(Locale.US) : ".png";
+                    if (!PORTRAIT_EXTS.containsKey(pext)) pext = ".png";
+                    File tmpP = new File(portraitsDir, csp + pext + ".tmp");
+                    HttpURLConnection pconn = null;
+                    try {
+                        pconn = openFollowRedirects(pUrl, 15000, 15000);
+                        if (pconn.getResponseCode() != 200) throw new Exception("HTTP " + pconn.getResponseCode());
+                        try (InputStream is = pconn.getInputStream(); FileOutputStream out = new FileOutputStream(tmpP)) {
+                            if (copyStream(is, out, MAX_PORTRAIT_BYTES) == 0) throw new Exception("empty");
+                        }
+                        storePortraitFile(csp, pext, tmpP);
+                    } catch (Exception ignored) {
+                        tmpP.delete();
+                    } finally {
+                        if (pconn != null) pconn.disconnect();
+                    }
+                }
+            }
+            JSONObject files = manifest.getJSONObject("files");
+            Iterator<String> it = files.keys();
+            while (it.hasNext()) {
+                String vid = it.next();
+                if (!validIds.contains(vid)) continue;
+                String rel = files.optString(vid, "");
+                try {
+                    String target = (rel.startsWith("http://") || rel.startsWith("https://")) ? rel : base + encodePath(rel.replaceFirst("^/+", ""));
+                    String cleanR = rel.split("\\?", 2)[0];
+                    int dot = cleanR.lastIndexOf('.');
+                    String ext = dot >= 0 ? cleanR.substring(dot).toLowerCase(Locale.US) : ".mp3";
+                    if (!AUDIO_EXTS.containsKey(ext)) ext = ".mp3";
+                    indexed.put(vid, new JSONObject().put("type", "url").put("url", target).put("ext", ext));
+                } catch (Exception ignored) {}
+            }
+        } else {
+            for (int i = 0; i < voices.length(); i++) {
+                JSONObject v = voices.getJSONObject(i);
+                String rel = formatPattern(pat, v);
+                try {
+                    String target = base + encodePath(rel.replaceFirst("^/+", ""));
+                    String cleanR = rel.split("\\?", 2)[0];
+                    int dot = cleanR.lastIndexOf('.');
+                    String ext = dot >= 0 ? cleanR.substring(dot).toLowerCase(Locale.US) : ".mp3";
+                    if (!AUDIO_EXTS.containsKey(ext)) ext = ".mp3";
+                    indexed.put(v.optString("id"), new JSONObject().put("type", "url").put("url", target).put("ext", ext));
+                } catch (Exception ignored) {}
+            }
+        }
+        synchronized (lock) {
+            remoteMode = "folder";
+            remoteFinalUrl = base;
+            remoteZipSize = 0;
+            remoteEntries.clear();
+            remoteEntries.putAll(indexed);
+            saveRemoteIndexLocked();
+        }
+        return new JSONObject().put("remote_mode", "folder").put("remote_count", indexed.size());
+    }
+
+    File ensureAudioFile(String id, String[] mimeOut) {
+        File existing = audioFile(id, mimeOut);
+        if (existing != null && existing.isFile()) return existing;
+        if (!validIds.contains(id)) return null;
+        Object lk = getFetchLock(id);
+        synchronized (lk) {
+            existing = audioFile(id, mimeOut);
+            if (existing != null && existing.isFile()) return existing;
+            String riUrl;
+            long zipSize;
+            JSONObject entry;
+            synchronized (lock) {
+                riUrl = remoteFinalUrl;
+                zipSize = remoteZipSize;
+                entry = remoteEntries.get(id);
+            }
+            if (entry == null) return null;
+            String ext = entry.optString("ext", ".mp3");
+            if (!AUDIO_EXTS.containsKey(ext)) ext = ".mp3";
+            File tmp = new File(audioDir, id + ext + ".tmp");
+            try {
+                String type = entry.optString("type", "");
+                if ("zip".equals(type) && !riUrl.isEmpty() && zipSize > 0) {
+                    byte[] raw = fetchRemoteZipEntry(
+                            riUrl, zipSize,
+                            entry.getLong("off"),
+                            entry.getLong("csize"),
+                            entry.getInt("nlen"),
+                            entry.getInt("method"),
+                            (int) MAX_ENTRY_BYTES);
+                    try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(raw); }
+                } else if ("url".equals(type)) {
+                    String target = entry.optString("url", "");
+                    if (target.isEmpty()) return null;
+                    HttpURLConnection conn = openFollowRedirects(target, 15000, 25000);
+                    try {
+                        if (conn.getResponseCode() != 200) throw new Exception("HTTP " + conn.getResponseCode());
+                        try (InputStream is = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
+                            if (copyStream(is, out, MAX_ENTRY_BYTES) == 0) throw new Exception("empty");
+                        }
+                    } finally {
+                        conn.disconnect();
+                    }
+                } else {
+                    return null;
+                }
+                storeAudioFile(id, ext, tmp);
+            } catch (Exception e) {
+                tmp.delete();
+                return null;
+            }
+            return audioFile(id, mimeOut);
+        }
+    }
+
+    private static boolean isZipMagic(byte[] b, int len) {
+        return len >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4;
+    }
+
+    private void streamZipResponse(HttpURLConnection conn, PushbackInputStream pis) throws Exception {
+        File tmpZip = new File(storageDir, "download.zip.tmp");
+        try {
+            synchronized (lock) { dlPhase = "downloading_zip"; }
+            long total = conn.getContentLengthLong();
+            synchronized (lock) { dlBytesTotal = Math.max(0, total); }
+            try (FileOutputStream out = new FileOutputStream(tmpZip)) {
+                byte[] buf = new byte[65536];
+                long done = 0;
+                int r;
+                while ((r = pis.read(buf)) > 0) {
+                    if (dlCancel) {
+                        synchronized (lock) { dlRunning = false; dlPhase = "cancelled"; }
+                        return;
+                    }
+                    done += r;
+                    if (done > MAX_IMPORT_BYTES) throw new Exception("Archive exceeds 512 MB limit");
+                    out.write(buf, 0, r);
+                    synchronized (lock) { dlBytesDone = done; }
+                }
+            }
+            synchronized (lock) { dlPhase = "extracting"; }
+            JSONObject res = importZip(tmpZip);
+            synchronized (lock) {
+                dlRunning = false;
+                dlPhase = "done";
+                dlDownloaded = res.optInt("imported", 0);
+                dlSkipped = res.optInt("skipped", 0);
+                dlDone = dlTotal = dlDownloaded;
+            }
+        } finally {
+            tmpZip.delete();
+        }
+    }
+
     private void downloadWorker(String url, String pat) {
         try {
             String lowPath = url.split("\\?", 2)[0].toLowerCase(Locale.US);
@@ -777,31 +1447,69 @@ final class VoiceState {
                 downloadZip(url);
                 return;
             }
-            String manifestUrl = lowPath.endsWith(".json") ? url : (url.replaceAll("/+$", "") + "/manifest.json");
-            String base = lowPath.endsWith(".json") ? url.substring(0, url.lastIndexOf('/') + 1) : (url.replaceAll("/+$", "") + "/");
             JSONObject manifest = null;
-            try {
-                HttpURLConnection conn = (HttpURLConnection) new URL(manifestUrl).openConnection();
-                conn.setRequestProperty("User-Agent", "LinkNotes/1.6");
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(20000);
-                if (conn.getResponseCode() == 200) {
-                    String ct = String.valueOf(conn.getContentType()).toLowerCase(Locale.US);
-                    if (ct.contains("zip")) {
-                        conn.disconnect();
-                        downloadZip(manifestUrl);
-                        return;
+            String base = lowPath.endsWith(".json") ? url.substring(0, url.lastIndexOf('/') + 1) : (url.replaceAll("/+$", "") + "/");
+
+            // Probe extensionless URLs directly (handles redirects to zip blobs like Dropbox/Pixeldrain/R2)
+            if (!lowPath.endsWith(".json")) {
+                HttpURLConnection probe = null;
+                try {
+                    probe = openFollowRedirects(url, 15000, 60000);
+                    if (probe.getResponseCode() == 200) {
+                        String ct = String.valueOf(probe.getContentType()).toLowerCase(Locale.US);
+                        String cd = String.valueOf(probe.getHeaderField("Content-Disposition")).toLowerCase(Locale.US);
+                        PushbackInputStream pis = new PushbackInputStream(probe.getInputStream(), 8);
+                        byte[] head = new byte[4];
+                        int hn = pis.read(head, 0, 4);
+                        if (hn > 0) pis.unread(head, 0, hn);
+                        if (ct.contains("zip") || cd.contains(".zip") || isZipMagic(head, hn)) {
+                            streamZipResponse(probe, pis);
+                            return;
+                        }
+                        if (ct.contains("json") || (hn > 0 && head[0] == '{')) {
+                            JSONObject parsed = new JSONObject(readUtf8Stream(pis, 2 * 1024 * 1024));
+                            if (parsed.optJSONObject("files") != null) {
+                                manifest = parsed;
+                                String finalUrl = probe.getURL().toString().split("\\?", 2)[0];
+                                if (finalUrl.toLowerCase(Locale.US).endsWith(".json")) {
+                                    base = finalUrl.substring(0, finalUrl.lastIndexOf('/') + 1);
+                                }
+                            }
+                        }
                     }
-                    try (InputStream is = conn.getInputStream()) {
-                        JSONObject parsed = new JSONObject(readUtf8Stream(is, 2 * 1024 * 1024));
+                } catch (Exception ignored) {
+                } finally {
+                    if (probe != null) probe.disconnect();
+                }
+            }
+
+            if (manifest == null) {
+                String manifestUrl = lowPath.endsWith(".json") ? url : (url.replaceAll("/+$", "") + "/manifest.json");
+                HttpURLConnection conn = null;
+                try {
+                    conn = openFollowRedirects(manifestUrl, 15000, 20000);
+                    if (conn.getResponseCode() == 200) {
+                        String ct = String.valueOf(conn.getContentType()).toLowerCase(Locale.US);
+                        PushbackInputStream pis = new PushbackInputStream(conn.getInputStream(), 8);
+                        byte[] head = new byte[4];
+                        int hn = pis.read(head, 0, 4);
+                        if (hn > 0) pis.unread(head, 0, hn);
+                        if (ct.contains("zip") || isZipMagic(head, hn)) {
+                            streamZipResponse(conn, pis);
+                            return;
+                        }
+                        JSONObject parsed = new JSONObject(readUtf8Stream(pis, 2 * 1024 * 1024));
                         if (parsed.optJSONObject("files") != null) manifest = parsed;
                     }
+                } catch (Exception ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
                 }
-                conn.disconnect();
-            } catch (Exception ignored) {}
+            }
 
             List<String[]> items = new ArrayList<>();
             if (manifest != null) {
+                boolean hasInlineCaps = false;
                 synchronized (lock) {
                     String mn = manifest.optString("name", "");
                     String ml = manifest.optString("lang", "");
@@ -809,6 +1517,7 @@ final class VoiceState {
                     if (!ml.isEmpty()) packLang = ml;
                     JSONObject c = manifest.optJSONObject("captions");
                     if (c != null) {
+                        hasInlineCaps = true;
                         Iterator<String> it = c.keys();
                         while (it.hasNext()) {
                             String vid = it.next();
@@ -816,6 +1525,59 @@ final class VoiceState {
                         }
                     }
                     savePackLocked();
+                }
+                if (!hasInlineCaps) {
+                    HttpURLConnection cconn = null;
+                    try {
+                        cconn = openFollowRedirects(base + "captions.json", 15000, 20000);
+                        if (cconn.getResponseCode() == 200) {
+                            try (InputStream is = cconn.getInputStream()) {
+                                JSONObject c = new JSONObject(readUtf8Stream(is, 2 * 1024 * 1024));
+                                synchronized (lock) {
+                                    Iterator<String> it = c.keys();
+                                    while (it.hasNext()) {
+                                        String vid = it.next();
+                                        if (validIds.contains(vid)) captions.put(vid, c.optString(vid, ""));
+                                    }
+                                    savePackLocked();
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (cconn != null) cconn.disconnect();
+                    }
+                }
+                JSONObject pmap = manifest.optJSONObject("portraits");
+                if (pmap != null) {
+                    Iterator<String> pit = pmap.keys();
+                    while (pit.hasNext()) {
+                        String spKey = pit.next();
+                        String canonSp = PORTRAIT_SPEAKER_ALIAS.get(spKey.trim().toLowerCase(Locale.US));
+                        String prel = pmap.optString(spKey, "");
+                        if (canonSp == null || prel.isEmpty()) continue;
+                        String pUrl = (prel.startsWith("http://") || prel.startsWith("https://"))
+                                ? prel
+                                : base + encodePath(prel.replaceFirst("^/+", ""));
+                        String cleanPrel = prel.split("\\?", 2)[0];
+                        int pdot = cleanPrel.lastIndexOf('.');
+                        String pext = pdot >= 0 ? cleanPrel.substring(pdot).toLowerCase(Locale.US) : ".png";
+                        if (!PORTRAIT_EXTS.containsKey(pext)) pext = ".png";
+                        File tmpP = new File(portraitsDir, canonSp + pext + ".tmp");
+                        HttpURLConnection pconn = null;
+                        try {
+                            pconn = openFollowRedirects(pUrl, 15000, 20000);
+                            if (pconn.getResponseCode() != 200) throw new Exception("HTTP " + pconn.getResponseCode());
+                            try (InputStream is = pconn.getInputStream(); FileOutputStream out = new FileOutputStream(tmpP)) {
+                                if (copyStream(is, out, MAX_PORTRAIT_BYTES) == 0) throw new Exception("empty");
+                            }
+                            storePortraitFile(canonSp, pext, tmpP);
+                        } catch (Exception ex) {
+                            tmpP.delete();
+                        } finally {
+                            if (pconn != null) pconn.disconnect();
+                        }
+                    }
                 }
                 JSONObject files = manifest.getJSONObject("files");
                 Iterator<String> it = files.keys();
@@ -853,10 +1615,7 @@ final class VoiceState {
                 File tmp = new File(audioDir, vid + ext + ".tmp");
                 HttpURLConnection conn = null;
                 try {
-                    conn = (HttpURLConnection) new URL(targetUrl).openConnection();
-                    conn.setRequestProperty("User-Agent", "LinkNotes/1.6");
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(25000);
+                    conn = openFollowRedirects(targetUrl, 15000, 25000);
                     if (conn.getResponseCode() != 200) throw new Exception("HTTP " + conn.getResponseCode());
                     try (InputStream is = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tmp)) {
                         byte[] buf = new byte[32768];
@@ -889,44 +1648,16 @@ final class VoiceState {
     }
 
     private void downloadZip(String url) throws Exception {
-        File tmpZip = new File(storageDir, "download.zip.tmp");
         HttpURLConnection conn = null;
         try {
             synchronized (lock) { dlPhase = "downloading_zip"; }
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestProperty("User-Agent", "LinkNotes/1.6");
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(60000);
+            conn = openFollowRedirects(url, 15000, 60000);
             if (conn.getResponseCode() != 200) throw new Exception("HTTP " + conn.getResponseCode());
-            long total = conn.getContentLengthLong();
-            synchronized (lock) { dlBytesTotal = Math.max(0, total); }
-            try (InputStream is = conn.getInputStream(); FileOutputStream out = new FileOutputStream(tmpZip)) {
-                byte[] buf = new byte[65536];
-                long done = 0;
-                int r;
-                while ((r = is.read(buf)) > 0) {
-                    if (dlCancel) {
-                        synchronized (lock) { dlRunning = false; dlPhase = "cancelled"; }
-                        return;
-                    }
-                    done += r;
-                    if (done > MAX_IMPORT_BYTES) throw new Exception("Archive exceeds 512 MB limit");
-                    out.write(buf, 0, r);
-                    synchronized (lock) { dlBytesDone = done; }
-                }
-            }
-            synchronized (lock) { dlPhase = "extracting"; }
-            JSONObject res = importZip(tmpZip);
-            synchronized (lock) {
-                dlRunning = false;
-                dlPhase = "done";
-                dlDownloaded = res.optInt("imported", 0);
-                dlSkipped = res.optInt("skipped", 0);
-                dlDone = dlTotal = dlDownloaded;
+            try (PushbackInputStream pis = new PushbackInputStream(conn.getInputStream(), 8)) {
+                streamZipResponse(conn, pis);
             }
         } finally {
             if (conn != null) conn.disconnect();
-            tmpZip.delete();
         }
     }
 

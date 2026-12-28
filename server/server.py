@@ -1306,7 +1306,7 @@ class NotesHandler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/voices/audio/"):
             vid = path[len("/api/voices/audio/") :].strip("/")
-            found = STATE.voices.audio_file(vid)
+            found = STATE.voices.ensure_audio_file(vid)
             if not found:
                 self._send_json(404, {"error": "Audio not found"})
                 return

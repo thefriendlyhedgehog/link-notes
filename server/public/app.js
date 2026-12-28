@@ -85,6 +85,8 @@
     voiceById: new Map(),
     voiceHeardSet: new Set(),
     voiceLocal: {},
+    voiceRemoteSet: new Set(),
+    voiceRemoteMode: "",
     voiceCaptions: {},
     voicePortraits: new Set(),
     voicePackVersion: 0,
@@ -1895,7 +1897,7 @@
 
   function resolveVoiceUrl(vm) {
     if (!vm) return null;
-    if (state.voiceLocal && state.voiceLocal[vm.id]) {
+    if ((state.voiceLocal && state.voiceLocal[vm.id]) || (state.voiceRemoteSet && state.voiceRemoteSet.has(vm.id))) {
       return `/api/voices/audio/${encodeURIComponent(vm.id)}`;
     }
     const base = (state.voiceConfig?.base_url || "").trim();
@@ -2366,6 +2368,8 @@
     state.voiceById = new Map(data.voices.map((v) => [v.id, v]));
     state.voiceHeardSet = new Set(data.heard || []);
     state.voiceLocal = data.local || {};
+    state.voiceRemoteSet = new Set(data.remote || []);
+    state.voiceRemoteMode = data.remote_mode || "";
     state.voiceCaptions = data.captions || {};
     state.voicePortraits = new Set(data.portraits || []);
     state.voicePackVersion = (state.voicePackVersion || 0) + 1;
@@ -2469,12 +2473,16 @@
 
   function updateVoicePackStatus(dl) {
     const localCount = Object.keys(state.voiceLocal || {}).length;
+    const remoteCount = state.voiceRemoteSet ? state.voiceRemoteSet.size : 0;
+    const totalVoices = state.voices.length || 240;
     const stEl = $("vm-pack-status");
     if (stEl) {
       const bits = [];
-      if (localCount) bits.push(`${localCount} / ${state.voices.length || 240} clips on device`);
+      if (localCount) bits.push(`${localCount} / ${totalVoices} on device`);
+      else if (remoteCount) bits.push(`${remoteCount} / ${totalVoices} streamable`);
       else bits.push("No clips on device");
-      if (state.voiceConfig?.base_url) bits.push("URL set");
+      if (localCount && remoteCount > localCount) bits.push(`${remoteCount - localCount} streamable`);
+      if (state.voiceConfig?.base_url && !remoteCount) bits.push("URL set");
       stEl.textContent = bits.join(" • ");
     }
     const dlBox = $("vm-dl-progress");
@@ -2613,10 +2621,11 @@
       const isActive = state.voicePlayingId === vm.id;
       const src = resolveVoiceUrl(vm);
       const hasLocal = Boolean(state.voiceLocal && state.voiceLocal[vm.id]);
+      const hasRemote = Boolean(state.voiceRemoteSet && state.voiceRemoteSet.has(vm.id));
       const cap = (state.voiceCaptions[vm.id] || "").trim();
       const canTts = Boolean(cap && (state.voiceTtsFallback || state.voicePreferTts));
       const playable = Boolean((!state.voicePreferTts && src) || canTts);
-      const modeTag = state.voicePreferTts && canTts ? " • TTS" : hasLocal ? " • Offline" : src ? " • URL" : canTts ? " • TTS" : "";
+      const modeTag = state.voicePreferTts && canTts ? " • TTS" : hasLocal ? " • Offline" : hasRemote ? " • Stream" : src ? " • URL" : canTts ? " • TTS" : "";
       const dist = posReady && vm.layer === state.player.layer ? `${Math.round(distance2D(state.player, vm))}m • ` : "";
 
       const row = document.createElement("div");
@@ -3615,6 +3624,12 @@
         if (vmAudio.duration > 0) updateCaptionHighlight(vmAudio.duration, vmAudio.duration);
         renderVoiceMemories();
       });
+      vmAudio.addEventListener("loadeddata", () => {
+        const vid = vmAudio.dataset.vmId;
+        if (vid && !(state.voiceLocal && state.voiceLocal[vid])) {
+          loadVoices();
+        }
+      });
       vmAudio.addEventListener("timeupdate", () => {
         const dur = vmAudio.duration || 0;
         if (dur > 0) $("vm-seek").value = String((vmAudio.currentTime / dur) * 100);
@@ -3741,12 +3756,46 @@
         updateVoicePackStatus();
         renderVoiceMemories();
         if (statusText && msg) { msg.className = "status-msg"; msg.textContent = statusText; }
+        return data;
       } catch (err) {
         if (msg) { msg.className = "status-msg err"; msg.textContent = err.message; }
+        return null;
       }
     };
-    $("btn-vm-save-url")?.addEventListener("click", () => {
-      saveVoiceCfg({ base_url: $("vm-base-url").value.trim(), pattern: $("vm-pattern").value.trim() || "{id}.mp3" }, "Saved Pack URL.");
+    $("btn-vm-save-url")?.addEventListener("click", async () => {
+      const msg = $("vm-pack-msg");
+      const url = $("vm-base-url").value.trim();
+      const pattern = $("vm-pattern").value.trim() || "{id}.mp3";
+      if (msg) { msg.className = "status-msg"; msg.textContent = url ? "Checking pack URL..." : "Clearing Pack URL..."; }
+      const data = await saveVoiceCfg({ base_url: url, pattern, reindex: true });
+      if (!data) return;
+      await loadVoices();
+      const localCount = Object.keys(state.voiceLocal || {}).length;
+      if (!url) {
+        if (msg) { msg.className = "status-msg"; msg.textContent = "Cleared Pack URL."; }
+      } else if (data.remote_mode === "zip_range" || data.remote_mode === "folder") {
+        if (msg) {
+          msg.className = "status-msg";
+          msg.textContent = `Ready to stream ${data.remote_count} clips on demand (cached locally as you play).`;
+        }
+      } else if (data.remote_mode === "zip_download_only" && localCount === 0) {
+        if (msg) { msg.className = "status-msg"; msg.textContent = "Host does not support streaming ranges — downloading pack for offline..."; }
+        try {
+          const r = await fetch("/api/voices/download", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url }),
+          });
+          const st = await r.json();
+          if (r.ok) {
+            updateVoicePackStatus(st);
+            startVoiceDlPolling();
+          }
+        } catch (_) {}
+      } else if (msg) {
+        msg.className = "status-msg";
+        msg.textContent = "Saved Pack URL.";
+      }
     });
     $("vm-toggle-autoplay")?.addEventListener("change", (ev) => saveVoiceCfg({ auto_play: ev.target.checked }));
     $("vm-toggle-replay")?.addEventListener("change", (ev) => saveVoiceCfg({ replay_heard: ev.target.checked }));

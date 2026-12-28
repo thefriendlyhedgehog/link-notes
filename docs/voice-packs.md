@@ -63,7 +63,7 @@ Open **Voice Memories → Voice Pack Setup** in the app:
 
 - **Import `.zip` / Audio Files:** Upload a `.zip` archive (streamed directly to disk, up to 512 MB) or select individual audio files and `captions.json`. Plays completely offline.
 - **Custom Pack URL:** Enter an `http://` or `https://` URL pointing to:
-  - a `.zip` archive,
+  - a `.zip` archive (direct links on HTTP Range-capable hosts index immediately for on-demand streaming and lazily cache each clip locally on first play; hosts without Range fall back to offline download, and redirects / extensionless zip links are handled automatically),
   - a `manifest.json` file, or
   - a base folder URL (e.g. `https://example.com/totk-voices/`).
 - **Filename Pattern** (optional, default `{id}.mp3`): Used when streaming or downloading from a base URL without a `manifest.json`. Supported placeholders:
