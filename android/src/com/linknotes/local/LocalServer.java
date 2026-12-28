@@ -528,7 +528,7 @@ public final class LocalServer {
             if (path.startsWith("/api/voices/audio/")) {
                 String id = sanitizeId(path.substring("/api/voices/audio/".length()));
                 String[] mime = new String[1];
-                File af = voices.audioFile(id, mime);
+                File af = voices.ensureAudioFile(id, mime);
                 if (af == null || !af.isFile()) {
                     sendJson(out, 404, "{\"error\":\"Audio not found\"}");
                     return;

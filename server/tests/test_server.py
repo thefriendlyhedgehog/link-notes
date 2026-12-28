@@ -230,6 +230,92 @@ def test_voices_api_and_sync() -> None:
     status, raw = ask("DELETE", "/api/voices/pack")
     assert status == 200 and json.loads(raw)["local_count"] == 0
 
+    # Custom Pack URL download: direct .zip and extensionless 302 redirect to octet-stream zip blob
+    import http.server
+    import threading
+
+    class PackHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/dl/pack":
+                self.send_response(302)
+                self.send_header("Location", "/blob")
+                self.end_headers()
+                return
+            if self.path in ("/pack.zip", "/blob"):
+                rng = self.headers.get("Range")
+                total = len(zbytes)
+                if rng and rng.startswith("bytes="):
+                    spec = rng[6:].split(",", 1)[0].strip()
+                    if spec.startswith("-"):
+                        n = int(spec[1:])
+                        start = max(0, total - n)
+                        end = total - 1
+                    else:
+                        a, b = spec.split("-", 1)
+                        start = int(a) if a else 0
+                        end = min(total - 1, int(b)) if b else total - 1
+                    body = zbytes[start : end + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(total))
+                self.end_headers()
+                self.wfile.write(zbytes)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), PackHandler)
+    pport = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        # On-demand streaming index from remote .zip via HTTP Range + lazy per-clip cache
+        ask("DELETE", "/api/voices/pack")
+        status, raw = ask("POST", "/api/voices/config", {"base_url": f"http://127.0.0.1:{pport}/pack.zip", "reindex": True})
+        assert status == 200, (status, raw)
+        cfg = json.loads(raw)
+        assert cfg["remote_mode"] == "zip_range" and cfg["remote_count"] == 4, cfg
+        _, raw = ask("GET", "/api/voices")
+        vr = json.loads(raw)
+        assert vr["local"] == {} and len(vr["remote"]) == 4 and vr["portraits"] == ["zelda"] and "rauru_001" in vr["captions"], (vr["local"], vr["remote"], vr["portraits"])
+        # Fetch single clip on demand -> caches ONLY rauru_001 locally
+        status, streamed = ask("GET", "/api/voices/audio/rauru_001")
+        assert status == 200 and streamed == b"ID3-TEST-AUDIO-0123456789", (status, streamed)
+        _, raw = ask("GET", "/api/voices")
+        vr2 = json.loads(raw)
+        assert vr2["local"] == {"rauru_001": ".mp3"}, vr2["local"]
+
+        for ep in (f"http://127.0.0.1:{pport}/pack.zip", f"http://127.0.0.1:{pport}/dl/pack"):
+            ask("DELETE", "/api/voices/pack")
+            status, raw = ask("POST", "/api/voices/download", {"url": ep})
+            assert status == 200, (ep, status, raw)
+            for _ in range(50):
+                _, raw = ask("GET", "/api/voices/download-status")
+                st = json.loads(raw)
+                if not st["running"]:
+                    break
+                time.sleep(0.05)
+            assert st["phase"] == "done" and st["downloaded"] == 4, (ep, st)
+            _, raw = ask("GET", "/api/voices")
+            vv = json.loads(raw)
+            assert len(vv["local"]) == 4 and vv["portraits"] == ["zelda"] and "rauru_001" in vv["captions"], (ep, vv["local"], vv["portraits"])
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        ask("DELETE", "/api/voices/pack")
+
 
 def run_all() -> list[str]:
     failed = []
