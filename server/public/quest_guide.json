@@ -322,5 +322,947 @@
 "DotK_Statue": [
   "Find and record the old structures spread over the Depths.",
   "All of them are recorded. Go back to the outpost and talk to the scientist."
+ ],
+"Korok_CarryToShrine": [
+  "Pick five golden apples north of Mido Swamp and trade them to Damia for his glowing crystal.",
+  "Bring the green crystal to Pupunke Shrine, following its beam of light.",
+  "Place the crystal at Pupunke Shrine's altar to unlock the entrance."
+ ],
+"CraftShadowPicture": [
+  "At Quatta's Shelf northwest of Mount Lanayru, wait until sunrise and cast a shadow across the white mark so the shrine appears."
+ ],
+"IceMaking": [
+  "At the ruins below Dueling Peaks, place ice blocks on the three altars to reveal the shrine."
+ ],
+"DevoteSpring": [
+  "Inside Tobio's Hollow Cave, fuse a Wing to the Zonai spear by the spring and throw it from the pedestal through the ring."
+ ],
+"InfiltrationFromTheSky": [
+  "Drop down from the sky island above Korok Forest into the swirling fog to reach Maca's hidden spot."
+ ],
+"NoTrespassing": [
+  "Clear the monsters deeper in the forest to reach Sakunbomar Shrine.",
+  "Track the green crystal along the beam and bring it back to Sakunbomar Shrine."
+ ],
+"GiantHorse": [
+  "Find the giant white stallion in the Faron Grasslands (ask near Highland Stable if needed) and ride it back to Baddek.",
+  "Carry the glowing crystal Baddek gave you to Ishokin Shrine.",
+  "Set the crystal on Ishokin Shrine's base to open the way inside."
+ ],
+"IchikaraChallenge03": [
+  "Pay Hagie 50 rupees in Tarrey Town to buy the glowing crystal, then haul it to the shrine."
+ ],
+"CarryToShrine01": [
+  "Follow the light beam at Death Caldera to locate the crystal, then deliver it to Momosik Shrine."
+ ],
+"CarryToShrine21": [
+  "Take the green crystal in the East Hebra sky back along the beam to Taninoud Shrine."
+ ],
+"CarryToShrine07": [
+  "Find the glowing crystal in Gerudo Canyon by following its beam and return it to Rakakudaj Shrine."
+ ],
+"CarryToShrine02": [
+  "Locate the crystal around Gisa Crater along the beam and carry it to Ikatak Shrine."
+ ],
+"SnowyMountain_Surfing": [
+  "Start at the Spring of Wisdom on Mount Lanayru and shield-surf down the slope through every glowing ring."
+ ],
+"CarryToShrine06": [
+  "Bring the crystal down past the Lake Hylia whirlpool to En-oma Shrine."
+ ],
+"CarryToShrine03": [
+  "Track the crystal near Lake Intenoch Cave using its beam and bring it to Moshapin Shrine."
+ ],
+"CarryToShrine10": [
+  "Grab the green crystal along Lanayru Road and deliver it to O-ogim Shrine."
+ ],
+"CarryToShrine05": [
+  "Transport the sky island crystal in Necluda over to Kumamayn Shrine."
+ ],
+"CarryToShrine15": [
+  "Follow the beam across the North Hebra Mountains to get the crystal and return it to Sisuran Shrine."
+ ],
+"CarryToShrine19": [
+  "Move the glowing crystal across the North Hyrule sky islands to Mayam Shrine."
+ ],
+"CarryToShrine12": [
+  "Deliver the North Necluda sky crystal along its beam to Josiu Shrine."
+ ],
+"CarryToShrine16": [
+  "Find the crystal inside the Northwest Hebra cave area and carry it back to Rutafu-um Shrine."
+ ],
+"CarryToShrine13": [
+  "Carry the crystal from Oakle's Navel Cave up to Tokiy Shrine."
+ ],
+"CarryToShrine08_Zora": [
+  "Locate the crystal near Ralis Channel along the beam and deliver it to Joniu Shrine."
+ ],
+"CarryToShrine09": [
+  "Follow the beam on Satori Mountain to recover the crystal and place it at Usazum Shrine."
+ ],
+"CarryToShrine14": [
+  "Haul the crystal across the Sky Mine islands to reach Gikaku Shrine."
+ ],
+"CarryToShrine17": [
+  "Carry the Sokkala sky island crystal along the beam to Natak Shrine."
+ ],
+"CarryToShrine11": [
+  "Move the crystal in the South Hyrule sky islands to Jinodok Shrine."
+ ],
+"CarryToShrine23": [
+  "Bring the South Lanayru sky island crystal to Mayanas Shrine."
+ ],
+"CarryToShrine20": [
+  "Deliver the glowing crystal from the Tabantha sky islands to Ganos Shrine."
+ ],
+"CarryToShrine22": [
+  "Carry the crystal across the West Necluda sky islands to Ukoojisi Shrine."
+ ],
+"DotK09": [
+  "Go to the marked icy spot in the Depths and defeat the monster sealed there."
+ ],
+"DotK05": [
+  "Track down and defeat the giant bone-dwelling boss in the southern Depths."
+ ],
+"DotK08": [
+  "Head to the marked Depths site and defeat the wandering spirit boss."
+ ],
+"DotK04": [
+  "Challenge and defeat the undead king boss at the marked Depths location."
+ ],
+"CC_DataRecovery": [
+  "Scan the nearby Construct Remains with the Purah Pad to test the new recovery program.",
+  "Return to the Steward Construct and share what the test memory revealed.",
+  "Head to the highest sky island above Hyrule Castle's old launch ramp and scan the Construct Remains there.",
+  "Report the launch ramp findings back to the Steward Construct.",
+  "Explore the Depths beneath Zora's Domain near Lanayru Mine to pull more memory data from Construct Remains.",
+  "Return to the Steward Construct with the Lanayru Mine data.",
+  "Travel to Kakariko Mine in the Depths and recover the next set of Construct records.",
+  "Share the Kakariko Mine findings with the Steward Construct.",
+  "Visit the Great Central Mine in the Depths to check the Construct Remains referenced by the logs.",
+  "Report the Great Central Mine data back to the Steward Construct.",
+  "Bring your alarming findings to the Steward Construct to wrap up the investigation."
+ ],
+"DotK01": [
+  "Head to the marked Depths prison and defeat the fire-aligned monk boss."
+ ],
+"DotK02": [
+  "Head to the marked Depths prison and defeat the lightning-aligned monk boss."
+ ],
+"DotK03": [
+  "Head to the marked Depths prison and defeat the ice-aligned monk boss."
+ ],
+"DotK11": [
+  "Collect 33 monster remains and deliver them to the requester in the Depths."
+ ],
+"DotK12": [
+  "Hunt the nearby creature by Gerudo Research Outpost for three of each horn type and give them to Ronald."
+ ],
+"DotK07": [
+  "Go to the marked spot in the Depths and destroy the corrupted cube boss."
+ ],
+"DotK10": [
+  "Enter the sealed arena deep inside the ancient forest in the Depths and defeat the giant boss."
+ ],
+"DotK06": [
+  "Confront and defeat the elite trio guarding the marked Depths site."
+ ],
+"Connect_FirstIsland": [
+  "Throw the four stone eyes on the Great Plateau down their nearby chasms, then carry each one through the Depths to the statue under the Temple of Time Ruins.",
+  "1 of 4 done. Throw the remaining stone eyes down the Great Plateau chasms, then carry them through the Depths to the statue under the Temple of Time Ruins.",
+  "2 of 4 done. Throw the remaining stone eyes down the Great Plateau chasms, then carry them through the Depths to the statue under the Temple of Time Ruins.",
+  "3 of 4 done. Throw the remaining stone eyes down the Great Plateau chasms, then carry them through the Depths to the statue under the Temple of Time Ruins.",
+  "All four eyes are down in the Depths. Head underground and bring every eye to the statue beneath the Temple of Time Ruins.",
+  "Keep bringing the eyes from the chasms to the statue beneath the Temple of Time Ruins.",
+  "Keep bringing the eyes from the chasms to the statue beneath the Temple of Time Ruins.",
+  "Keep bringing the eyes from the chasms to the statue beneath the Temple of Time Ruins.",
+  "Keep bringing the eyes from the chasms to the statue beneath the Temple of Time Ruins.",
+  "Keep bringing the eyes from the chasms to the statue beneath the Temple of Time Ruins.",
+  "Keep bringing the eyes from the chasms to the statue beneath the Temple of Time Ruins.",
+  "All four eyes are in the Depths. Bring the remaining ones to the statue beneath the Temple of Time Ruins."
+ ],
+"StatueDevilTutorial": [
+  "Bargain with the Horned Statue in the Royal Hidden Passage to recover your stolen Heart Container."
+ ],
+"Hateno_Cheese": [
+  "Pull the sunken message bottle out of the pond near Koyin's farm in Hateno Village and give it to her.",
+  "Visit Koyin at her farmhouse in Hateno Village to collect your reward."
+ ],
+"MonsterFigures01": [
+  "Take a photo of a Bokoblin and show it to Hudson in Tarrey Town so he can sculpt it.",
+  "Use Ultrahand to place the Bokoblin sculpture on Kilton's stage, then tell Kilton.",
+  "Talk to Kilton in Tarrey Town to watch the showcase.",
+  "Make room in your bag, then talk to Kilton for your reward."
+ ],
+"MonsterFigures02": [
+  "Take a photo of a Horriblin and show it to Hudson in Tarrey Town so he can sculpt it.",
+  "Use Ultrahand to place the Horriblin sculpture on Kilton's stage, then tell Kilton.",
+  "Talk to Kilton in Tarrey Town to watch the showcase.",
+  "Make room in your bag, then talk to Kilton for your reward."
+ ],
+"MonsterFigures03": [
+  "Take a photo of a Battle Talus and show it to Hudson in Tarrey Town so he can sculpt it.",
+  "Use Ultrahand to place the Battle Talus sculpture on Kilton's stage, then tell Kilton.",
+  "Talk to Kilton in Tarrey Town to watch the showcase.",
+  "Make room in your bag, then talk to Kilton for your reward."
+ ],
+"MonsterFigures04": [
+  "Take a photo of a Frox and show it to Hudson in Tarrey Town so he can sculpt it.",
+  "Use Ultrahand to place the Frox sculpture on Kilton's stage, then tell Kilton.",
+  "Talk to Kilton in Tarrey Town to watch the showcase.",
+  "Make room in your bag, then talk to Kilton for your reward."
+ ],
+"MonsterFigures05": [
+  "Take a photo of a King Gleeok and show it to Hudson in Tarrey Town so he can sculpt it.",
+  "Use Ultrahand to place the King Gleeok sculpture on Kilton's stage, then tell Kilton.",
+  "Talk to Kilton in Tarrey Town to watch the showcase.",
+  "Make room in your bag, then talk to Kilton for your reward."
+ ],
+"Hateno_RevitalizeByNewSpeciality": [
+  "Bring Reede in Hateno Village some Hateno cheese so he remembers the old specialty dish."
+ ],
+"Tribune13": [
+  "Meet Penn at Highland Stable at night to look into the strange voice coming from Fural Plain to the northwest.",
+  "Follow the eerie voice across Fural Plain at night to find its source.",
+  "Check the well where the voice echoes from to see who is down there.",
+  "Report what you learned back to Penn at Highland Stable."
+ ],
+"MercenaryChallenge_Akkare": [
+  "Meet Toren's monster-control squad heading toward Akkala Span in the northeast.",
+  "Advance with Toren's squad toward the monster camp at Akkala Span.",
+  "Fight alongside Toren's squad and wipe out every monster at Akkala Span.",
+  "Talk to Toren after the battle to wrap up the mission."
+ ],
+"MercenaryChallenge_Eldin": [
+  "Travel with Toren's monster-control squad toward the cave stronghold in Eldin.",
+  "Help Toren's squad defeat every monster inside the Eldin cave.",
+  "Speak with Toren after the fight to finish up."
+ ],
+"MercenaryChallenge_Firone": [
+  "Rebuild the broken bridge leading out to the monster-filled ship on the Menoat River.",
+  "Board the ship with Flaxel's squad and clear out all the monsters.",
+  "Check in with Flaxel once the ship is clear."
+ ],
+"MercenaryChallenge_Hateru": [
+  "Catch up with Flaxel's monster-control squad at South Tabantha Snowfield in Hebra.",
+  "Move the iron ball blocking the monster fort's doorway so the squad can get in.",
+  "Defeat every monster inside the fort alongside Flaxel's squad.",
+  "Report back to Flaxel after clearing the fort."
+ ],
+"MercenaryChallenge_HyrulePlain": [
+  "Follow Hoz's monster-control squad toward the monster camp in Hyrule Field.",
+  "Fight with Hoz's squad and clear all monsters from the camp.",
+  "Talk to Hoz after the battle to complete the mission."
+ ],
+"MercenaryChallenge_Hebra": [
+  "Meet Hoz's monster-control squad near Fort Hateno in southeast Necluda.",
+  "Move up with Hoz's squad toward the Fort Hateno monster stronghold.",
+  "Help Hoz's squad defeat all the monsters at Fort Hateno.",
+  "Speak with Hoz once the stronghold is cleared."
+ ],
+"Tribune11": [
+  "Check on the Zonai Survey Team members in their underwear near Foothill Stable and investigate the mountain monster den.",
+  "Go to the entrance of the Foothill Monster Den along the nearby mountain road.",
+  "Talk to the survey team members waiting outside the cave.",
+  "Remove all your armor and defeat every monster inside the Foothill Monster Den.",
+  "Return to the team outside the cave entrance to report your success.",
+  "Head back to Foothill Stable to meet the team and finish the story with Penn."
+ ],
+"Tribune04": [
+  "Check the travelers' camp near Riverside Stable to find out why the overdue guests haven't shown up."
+ ],
+"FindWithSensors": [
+  "Visit Robbie at the Hateno Ancient Tech Lab in southeast Hyrule so he can install the Shrine Sensor.",
+  "Walk around the lab while Robbie shows you how the Shrine Sensor picks up nearby signals.",
+  "Follow the sensor's stronger signal down the hillside outside the lab to find the hidden shrine.",
+  "Go back up and tell Robbie you found the shrine in the cave."
+ ],
+"OldKorokHelp": [
+  "Look at the group of trees Hestu is pointing to near Lindor's Brow and deal with what's scaring him.",
+  "Check back with Hestu to finish helping him.",
+  "Find Hestu again after clearing the danger nearby.",
+  "Collect a Korok seed and bring it to Hestu so he can expand your inventory.",
+  "Bring a Korok seed to Hestu at Lookout Landing to expand your pouch.",
+  "Bring a Korok seed to Hestu in Korok Forest to expand your pouch."
+ ],
+"Orchestra02": [
+  "Gather three combs of courser bee honey from hives near the Kakariko Village chasm and give them to Beetz."
+ ],
+"AssassinGerudoBase": [
+  "Visit the Akkala Ancient Tech Lab, Yiga Clan Maritta Branch, and Yiga Blademaster Station to gather all three pieces of the Yiga outfit.",
+  "Put on the full Yiga outfit and enter the Yiga Clan hideout."
+ ],
+"BlindRuinsTreasure": [
+  "Read the stone tablet that Kazul is studying at Thyphlo Ruins.",
+  "Solve the riddles around Thyphlo Ruins to track down all four hidden stone huts.",
+  "Follow the noise to the newly opened basement in Thyphlo Ruins and inspect the monolith inside.",
+  "Make room in your bag, then talk to Kazul for your reward."
+ ],
+"FirstskyislandReturns": [
+  "Speak with the Steward Construct on top of the Temple of Time on the Great Sky Island when you're ready to start its trial.",
+  "Talk to the Steward Construct on the roof to retry the bonfire trial.",
+  "Light all three bonfires on the island before 7:00 PM without touching any ground except the temple roof.",
+  "1 of 3 done. Light the remaining bonfires on the island before 7:00 PM without touching any ground except the temple roof.",
+  "2 of 3 done. Light the remaining bonfire on the island before 7:00 PM without touching any ground except the temple roof.",
+  "Return to the Steward Construct on the temple roof before 7:00 PM without touching the ground."
+ ],
+"Uotori_RevivePlan": [
+  "Bring Bolson the logs and Hylian rice needed to rebuild Lurelin Village.",
+  "Help Bolson repair each damaged building around Lurelin Village.",
+  "Watch the village celebrate once the repairs are finished."
+ ],
+"MinusYiga": [
+  "Head into the Depths and pursue Master Kohga toward the Abandoned Gerudo Mine.",
+  "Follow the line of statues southwest through the Depths to face Master Kohga at the Abandoned Gerudo Mine.",
+  "Track Master Kohga to the Abandoned Lanayru Mine via the statues from the Lanayru Wetlands or south mountain chasms.",
+  "Chase Master Kohga down to the Abandoned Hebra Mine in the Depths to stop his latest plan."
+ ],
+"IchikaraChallenge01": [
+  "Speak with Hudson and Rhondson in Tarrey Town about Mattison's upcoming move.",
+  "Find Mattison in Tarrey Town and talk to her before she leaves.",
+  "Join Mattison by Granny Monari and help with her Gerudo quiz.",
+  "Follow Mattison as she finishes up in town and heads toward the railcar.",
+  "Block Hagie's view of the railcar so Mattison can slip past him without paying the toll.",
+  "Check on Mattison and Hudson over at the construction site.",
+  "Gather ten sundelions and give them to Hudson to dye Mattison's hot-air balloon yellow.",
+  "Watch the farewell scene for Mattison in Tarrey Town."
+ ],
+"GetWalker": [
+  "Unlock data from 15 shrines, then visit Robbie at Hateno Ancient Tech Lab to add Hero's Path Mode."
+ ],
+"GetSensorPlus": [
+  "Register five kinds of monsters in the Hyrule Compendium, then see Robbie at Hateno Ancient Tech Lab for Sensor +."
+ ],
+"GetWarpMarker": [
+  "Inspect the marker inside the Hateno Ancient Tech Lab with Robbie.",
+  "Recover the Travel Medallion prototype from the Akkala Ancient Tech Lab in the northeast.",
+  "Bring the prototype back to Robbie at Hateno Ancient Tech Lab.",
+  "Map 10 regions with Skyview Towers, then return to Robbie for a second Travel Medallion.",
+  "Map 15 regions with Skyview Towers, then visit Robbie for the third Travel Medallion."
+ ],
+"Tribune02": [
+  "Investigate the cave high between the two peaks of Dueling Peaks.",
+  "Deal with what is waiting inside the Dueling Peaks cave.",
+  "Return to Penn with what you discovered at the cave."
+ ],
+"Hateno_SecretLifeOfKusayoshi": [
+  "Slip into Reede's locked shed during the day (try entering from underneath with Ascend) and read his journal.",
+  "Tell Clavia what Reede has actually been working on in his shed."
+ ],
+"TauraChallenge001": [
+  "Clear every monster occupying Lurelin Village so the residents can return.",
+  "Speak with Rozel after the village is safe."
+ ],
+"Fairy3": [
+  "Look for the drummer Beetz along the road south of Bonooru's Stand near Kakariko Village.",
+  "Meet Mastro and the Stable Trotters back at Dueling Peaks Stable.",
+  "Build a raft with the band aboard and ferry them across the river to Great Fairy Cotera.",
+  "Bring the Stable Trotters close to Great Fairy Cotera's bud so they can perform."
+ ],
+"Fairy4": [
+  "Search near the stable in Faron for the missing flute player Pyper.",
+  "Return to Mastro at Outskirt Stable once Pyper rejoins the band.",
+  "Fix a wheeled wagon to bypass the fallen rubble and drive the musicians up to Great Fairy Kaysa."
+ ],
+"Fairy2": [
+  "Track down the missing horn player Eustus near Tabantha Great Bridge.",
+  "Meet Mastro back at Snowfield Stable now that Eustus has returned.",
+  "Add a roof to the Stable Trotters' wagon so the band stays dry in the snow.",
+  "Drive the covered wagon from Snowfield Stable up the slope to Great Fairy Mija.",
+  "Park beside Great Fairy Mija's bud and talk to Mastro to finish the serenade."
+ ],
+"Tribune16": [
+  "Help the Stable Trotters reach the Great Fairy's flower bud near Woodland Stable.",
+  "Watch the troupe play and talk with Penn after the Great Fairy emerges."
+ ],
+"Tribune10": [
+  "Talk to the talking Cucco under the big tree on the hill behind South Akkala Stable.",
+  "Accept and attempt the Cucco's first timed trial.",
+  "You ran out of time. Return to the Cucco to try the first trial again.",
+  "Return to the Cucco after passing the first trial.",
+  "Finish the first trial and report back to the Cucco for its next instruction.",
+  "Accept and complete the Cucco's second trial.",
+  "You ran out of time. Talk to the Cucco to retry the second trial.",
+  "Report back to the Cucco after passing the second trial.",
+  "Defeat the ambush waiting at the hilltop tree.",
+  "Speak with Penn after the fight to wrap up the story."
+ ],
+"Tribune06": [
+  "Ask Cima at Lakeside Stable about the large tusked beast spotted around Faron.",
+  "Head back to Cima to check on Penn and the beast rumor."
+ ],
+"Tribune14": [
+  "Climb down into the closed well at Gerudo Canyon Stable and look for clues.",
+  "Smash the cracked rock wall at the bottom and clear out the monsters behind it.",
+  "Report what you found down the well back to Penn."
+ ],
+"BlindRuinsTreasure_Goron": [
+  "Use Yunobo's fire ability while walking from head to tail between the two stone dragons in Thyphlo Ruins."
+ ],
+"Orchestra03": [
+  "Catch 10 sunset fireflies and bring them to Pyper near Highland Stable.",
+  "Find Haite at the stable and lead her to Pyper's tree at night.",
+  "Meet Pyper and Haite under the tree at night to watch his show.",
+  "Make room in your bag, then talk to Pyper for your reward."
+ ],
+"Orchestra04": [
+  "Help Eustus lift both himself and his wagon out of the crater in Tabantha Frontier.",
+  "Make room in your bag, then talk to Eustus for your reward."
+ ],
+"NushiShop_Tutorial": [
+  "Enter a cave, defeat the glowing Bubbulfrog inside, and bring its Bubbul gem to Koltin."
+ ],
+"BlindRuinsTreasure_Gerudo": [
+  "Trigger Riju's lightning strike at the tip of the long dragon statue in Thyphlo Ruins."
+ ],
+"Hateno_LetUsElection": [
+  "Talk to Sophie outside Ventest Clothing in Hateno Village to kick off the election.",
+  "Wait for a clear daytime sky and speak with Sophie in front of Ventest Clothing.",
+  "Visit Cece at Ventest Clothing in Hateno Village to receive your gift."
+ ],
+"Tribune05": [
+  "Talk to Izra by the raft at Wetland Stable to ask about the borrowed tools.",
+  "Steer Izra downriver on his raft past the ruins to Floret Sandbar.",
+  "Speak with Penn and Izra at Floret Sandbar to finish the report."
+ ],
+"BlindRuinsTreasure_Rito": [
+  "Use Tulin's gust in front of the owl statue surrounded by dragons in Thyphlo Ruins."
+ ],
+"NushiShop_Challenge00": [
+  "Ask Kilton in Tarrey Town if he knows where his brother Koltin set up shop.",
+  "Look for Koltin's glowing balloon stall northwest of Tarrey Town after dark."
+ ],
+"BlindRuinsTreasure_Zora": [
+  "Activate Sidon's water wave amidst the six dragon statues in Thyphlo Ruins."
+ ],
+"GerudoCanyon_Adventure": [
+  "Place a bunch of mighty bananas at each of the five Yiga-marked frog statues around Gerudo Canyon.",
+  "Return to the Yiga Blademaster Station to complete the exam."
+ ],
+"Tribune03": [
+  "Speak with Chork at Tabantha Bridge Stable about the missing white goats.",
+  "Follow the trail of Hylian pine cones leading away from the stable to track down the goats."
+ ],
+"LookingForTheVoiceLord": [
+  "Look inside the hole in the shelter wall at Lookout Landing and follow the corridor behind the rocks.",
+  "Tell Jerrin what you found at the end of the tunnel."
+ ],
+"Tribune09": [
+  "Head north across the snowfield from Snowfield Stable to find and tame the golden horse."
+ ],
+"MessageBottle_SOS": [
+  "Follow the trail of brightbloom seeds and flowers out in Hateno Bay to the eastern cave at Mapla Point.",
+  "Move the boulder blocking the cave exit so Chumin can escape."
+ ],
+"gather_Insect_Z": [
+  "Catch 10 bright-eyed crabs and bring them to Cleff at the Coral Reef general store in Zora's Domain."
+ ],
+"Hateno_NewCostume": [
+  "Head to the throne room in Hyrule Castle and light the braziers around the statue to reveal the hidden tunic."
+ ],
+"PhotoSpot_Challenge_06": [
+  "Take a photo of the sunrise from the peak of Tuft Mountain and show it to Tasseren at Dueling Peaks Stable.",
+  "Make room in your bag, then talk to Tasseren for your reward."
+ ],
+"PhotoSpot_Challenge_12": [
+  "Photograph Octorok Lake from above when the water fills its shape, then show Rudi at East Akkala Stable.",
+  "Make room in your bag, then talk to Rudi for your reward."
+ ],
+"PhotoSpot_Challenge_08": [
+  "Snap a photo of the Daruk statue above Goron City and show it to Ozunda at Foothill Stable.",
+  "Make room in your bag, then talk to Ozunda for your reward."
+ ],
+"PhotoSpot_Challenge_11": [
+  "Photograph the giant white stallion near the Lake of the Horse God and show Padok at Highland Stable.",
+  "Make room in your bag, then talk to Padok for your reward."
+ ],
+"PhotoSpot_Challenge_10": [
+  "Take a picture of Floria Falls from Floria Bridge on a clear day and show Anly at Lakeside Stable.",
+  "Make room in your bag, then talk to Anly for your reward."
+ ],
+"PhotoSpot_Challenge_01": [
+  "Take a photo of a geoglyph (there is one right nearby) and show Sprinn at New Serenne Stable.",
+  "Make room in your bag, then talk to Sprinn for your reward."
+ ],
+"PhotoSpot_Challenge_04": [
+  "Photograph the pink cherry-blossom tree on Satori Mountain and show Embry at Outskirt Stable.",
+  "Make room in your bag, then talk to Embry for your reward."
+ ],
+"PhotoSpot_Challenge_05": [
+  "Take a picture of the Great Goddess Statue in the Temple of Time Ruins and show Ember at Riverside Stable.",
+  "Make room in your bag, then talk to Ember for your reward."
+ ],
+"PhotoSpot_Challenge_14": [
+  "In clear weather, stand by the lone cedar on Talonto Peak, photograph the bird-shaped view to the northwest, and show Varke at Snowfield Stable.",
+  "Make room in your bag, then talk to Varke for your reward."
+ ],
+"PhotoSpot_Challenge_13": [
+  "Snap a photo of the Unity Bell in Tarrey Town and show it to Dmitri at South Akkala Stable.",
+  "Make room in your bag, then talk to Dmitri for your reward."
+ ],
+"PhotoSpot_Challenge_07": [
+  "Take a picture of the Ancient Columns on the cliff west of Tabantha Great Bridge at sunrise and show Dabi.",
+  "Make room in your bag, then talk to Dabi for your reward."
+ ],
+"PhotoSpot_Challenge_03": [
+  "Photograph the Ring Ruins in Kakariko Village from above and show Lawdon at Wetland Stable.",
+  "Make room in your bag, then talk to Lawdon for your reward."
+ ],
+"PhotoSpot_Challenge_02": [
+  "Take a picture of a Goron bathing in the Goron Hot Springs and show Kish at Woodland Stable.",
+  "Make room in your bag, then talk to Kish for your reward."
+ ],
+"PhotoSpot_Challenge_09": [
+  "Take a photo of Spectacle Rock from above so its smile shows, then show Piaffe at Gerudo Canyon Stable.",
+  "Make room in your bag, then talk to Piaffe for your reward."
+ ],
+"PhotoSpot_Challenge_09_2": [
+  "Photograph the giant Forgotten Sword in the Gerudo Highlands and show it to Piaffe at Gerudo Canyon Stable.",
+  "Make room in your bag, then talk to Piaffe for your reward."
+ ],
+"WashedAwayBusinessTools": [
+  "Head to Tenoko Island off the east coast to find a washed-up boat and bring it back to Garini.",
+  "Make room in your bag, then talk to Garini for your reward."
+ ],
+"AmberCollector": [
+  "Bring 10 pieces of amber to Ramella in Goron City so she can buy them at a premium."
+ ],
+"HorseInnChallenge002": [
+  "Defeat the Moblin and other monsters hiding in the woods behind Wetland Stable.",
+  "Let Ami know the monsters in the woods are gone.",
+  "Register with the Stable Association, then talk to Ami to claim your Pony Points."
+ ],
+"Zonau_GeniusWeapon": [
+  "Bring 50 pieces of zonaite to the Mining Construct in the Spirit Temple for an ancient blade."
+ ],
+"FullyRipenedFlintstones": [
+  "Hand batches of flint to Gomo at Bedrock Bistro so he can taste-test them for ripened flint."
+ ],
+"MushroomSisters_1": [
+  "Enter the cave by Nat and Meghyn, pick 10 brightcaps, and give them to Nat.",
+  "Make room in your bag, then talk to Nat for your reward."
+ ],
+"WhichIsStronger": [
+  "Go west of Kakariko Village to the hilltop Ring Ruin and check on Steen and Olkin.",
+  "Defeat the monsters inside the Ring Ruin west of the village while Steen and Olkin argue.",
+  "Tell Steen and Olkin that all the monsters have been cleared out.",
+  "Return to Trissa at the general store in Kakariko Village to let her know they're safe."
+ ],
+"GerudoCanyon_ColdEnduranceComparison": [
+  "At night, strip off all your armor and stay on top of the pillar until morning without stepping on the ground.",
+  "Talk to Rahdo once the cold-endurance contest ends."
+ ],
+"Neck_IceWaterCave": [
+  "Cross the freezing water inside Talonto Peak Cave, gather 10 chillshrooms, and bring them to Verla."
+ ],
+"Uotori_WhiteLineGame": [
+  "Search Lurelin's bay water for the sunken metal chest holding Zuta's father's shirt and haul it ashore."
+ ],
+"FindSunaNui": [
+  "Talk to Dalia in the Gerudo Shelter when she's free to start her hide-and-seek game.",
+  "Search the shelter for the hidden plush sand seal before time runs out.",
+  "Talk to Dalia after finding the sand seal to borrow her orb.",
+  "You ran out of time. Speak with Dalia to try hiding and seeking again."
+ ],
+"Hateno_FreshMilk": [
+  "Gather three acorns and bring them to Dantz at his farm in Hateno Village."
+ ],
+"MakeChemicalWeapon": [
+  "Fuse a ruby to a weapon so it gleams and burns, then show it to Boraa.",
+  "Make room in your bag, then talk to Boraa for your reward."
+ ],
+"NewCanyonMissingPersonsCase": [
+  "Track down Quince's three lost friends in Gerudo Canyon (check caves or shade by day, campfires at night).",
+  "1 of 3 done. Track down Quince's three lost friends in Gerudo Canyon (check caves or shade by day, campfires at night).",
+  "2 of 3 done. Track down Quince's three lost friends in Gerudo Canyon (check caves or shade by day, campfires at night).",
+  "Return to Quince by Digdogg Suspension Bridge and let him know his friends are found."
+ ],
+"ExcavateFossil1": [
+  "Meet Loone near East Akkala Stable to hear about the Eldin leviathan fossil.",
+  "Travel to the Eldin Great Skeleton and talk to Loone there.",
+  "Find the missing eyeball near the Eldin Great Skeleton and put it back in the skull's socket.",
+  "Talk to Loone after restoring the skeleton to finish up."
+ ],
+"HorseInnChallenge005": [
+  "Round up all five escaped Cuccos around the stable and put them back inside the pen.",
+  "Tell Teli once every Cucco is safely back in the pen."
+ ],
+"RescueWell": [
+  "Repair the broken ladder inside Rebonae Bridge Well so Dillie can climb out."
+ ],
+"Rito_ItemExchange": [
+  "Catch three glowing cave fish inside caves and trade them to Bedoli in Rito Village for arrows."
+ ],
+"Genkos_Kitchen": [
+  "Catch a staminoka bass and bring it to Genli so she can cook fish pie.",
+  "Make room in your bag, then talk to Genli for your reward."
+ ],
+"ExcavateFossil3": [
+  "Travel to the Gerudo Great Skeleton and meet Loone there.",
+  "Find the baby leviathan's missing torso and tail near the skeleton and attach them to its skull."
+ ],
+"GerudoCanyon_GleeokLiver": [
+  "Defeat the Flame Gleeok in Gerudo Canyon for Gleeok guts and deliver them to Malena."
+ ],
+"IllnessStartsWithFeelings": [
+  "Cook sunny veggie porridge (Hylian rice, fresh milk, and a sundelion) and bring it to Lasli for her grandmother.",
+  "Check in with Lasli after her grandmother finishes the porridge."
+ ],
+"Raise_GoddesStatue_Courage": [
+  "Visit the toppled Mother Goddess Statue in the Forgotten Temple.",
+  "Head back to the Spring of Courage statue and tell her what you saw.",
+  "Drop a Farosh's scale into the Spring of Courage.",
+  "Make room in your bag, then talk to the Goddess Statue for your reward."
+ ],
+"Raise_GoddesStatue_Power": [
+  "Visit the toppled Mother Goddess Statue in the Forgotten Temple.",
+  "Head back to the Spring of Power statue and tell her what you saw.",
+  "Drop a Dinraal's scale into the Spring of Power.",
+  "Make room in your bag, then talk to the Goddess Statue for your reward."
+ ],
+"Raise_GoddesStatue_Wisdom": [
+  "Visit the toppled Mother Goddess Statue in the Forgotten Temple.",
+  "Head back to the Spring of Wisdom statue and tell her what you saw.",
+  "Drop a Naydra's scale into the Spring of Wisdom.",
+  "Make room in your bag, then talk to the Goddess Statue for your reward."
+ ],
+"GerudoCanyon_24hEnduranceComparison": [
+  "During the day, take off all your armor and stay on top of the pillar until evening without touching the ground.",
+  "Speak with Rahdo after completing the heat-endurance contest."
+ ],
+"ExcavateFossil2": [
+  "Travel to the Hebra Great Skeleton and meet Loone there.",
+  "Find the missing fin and spine bones around the Hebra Great Skeleton and reattach them.",
+  "Talk to Loone after finishing the skeleton to wrap up."
+ ],
+"BuildHouse": [
+  "Head to your plot southeast of Tarrey Town and talk to Grantéson to start building.",
+  "Place two rooms on the plot using Ultrahand and confirm the layout with Grantéson."
+ ],
+"Hateno_NewSpecialty": [
+  "Help Reede defend his vegetable field from monsters overnight until morning.",
+  "Talk to Reede at night to try defending the field again until dawn.",
+  "Keep monsters away from Reede and his crops until sunrise."
+ ],
+"HorseInnChallenge001": [
+  "Attach wheels to the broken wagon, catch a wild horse to hitch it up, and show Zumi.",
+  "Talk to Zumi once the horse-drawn wagon is ready."
+ ],
+"Hebra_SkyRingChallenge": [
+  "Talk to Kaneli at the Flight Range to test his new sky ring course.",
+  "Fly through at least 15 floating rings inside the Flight Range before time runs out.",
+  "Speak with Kaneli at the Flight Range to attempt the course again.",
+  "Time ran out. Talk to Kaneli to retry the flight course."
+ ],
+"SearchCaravan": [
+  "Search west of Kara Kara Bazaar near the sinkhole for the missing traveler Ponthos.",
+  "Break the cracked rocks down in the sinkhole cavern to uncover the ladder up.",
+  "Head back to Kara Kara Bazaar to collect your reward from Ponthos."
+ ],
+"Uotori_ResortPlan": [
+  "Travel to Tarrey Town and tell Tali, Shabonne, and Fernison about Lurelin's water rally.",
+  "Speak with Fernison and beat Tali's record on the Tarrey Town Race course.",
+  "Return to Rozel and Bolson in Lurelin Village with the good news."
+ ],
+"IchikaraCircuit_Tutorial": [
+  "Attach a steering stick to Fernison's vehicle prototype in Tarrey Town and talk to her.",
+  "Speak with Fernison to try the prototype test drive again.",
+  "You ran out of time. Talk to Fernison to retry the test drive.",
+  "Steer through every light on the course and return to the start before time runs out without leaving the vehicle."
+ ],
+"ResearchEldin": [
+  "Head into the cave past the cart tracks near Bedrock Bistro and bring back a rock roast for Cooke.",
+  "Make room in your bag, then talk to Mezer for your reward."
+ ],
+"Goron_MiniGame_Tutorial_03": [
+  "Meet Kabetta at the summit of Death Mountain to try his hard mine-cart course.",
+  "Put the mine cart on the track and hop in to start the challenge.",
+  "Shoot enough targets before time runs out without leaving the cart.",
+  "You quit early. Talk to Kabetta to try the course again.",
+  "You left the course. Talk to Kabetta to restart.",
+  "Talk to Kabetta to wrap up or retry the challenge."
+ ],
+"Goron_MiniGame_Tutorial_01": [
+  "Talk to Bayge at the Southern Mine to try the beginner mine-cart course.",
+  "Set the mine cart on the rails and climb in to begin.",
+  "Hit enough targets before time expires while staying inside the cart.",
+  "Talk to Bayge to finish up or retry the course.",
+  "You retired. Talk to Bayge to try again.",
+  "You fell out of the cart. Talk to Bayge to restart."
+ ],
+"Goron_MiniGame_Tutorial_02": [
+  "Talk to Heehl to try the intermediate mine-cart course.",
+  "Place the mine cart on the track and get inside to start.",
+  "Hit the required targets within the time limit without leaving the cart.",
+  "Time ran out. Talk to Heehl to retry.",
+  "You retired. Talk to Heehl to try again.",
+  "Talk to Heehl to finish up or retry the course.",
+  "You fell out of the cart. Talk to Heehl to restart."
+ ],
+"ResearchLanayru": [
+  "Throw a splash fruit or use water to wash the sludge off Bazz.",
+  "Make room in your weapon slots, then talk to Bazz for your Zora spear.",
+  "Visit Bazz back in Zora's Domain if you haven't claimed his gift yet."
+ ],
+"TreasureOfLambda": [
+  "Go deep into Cephla Lake Cave and open the chest holding Misko's treasure (follow the dog if you feed it)."
+ ],
+"TreasureOfLamda_Dream": [
+  "At Ancient Columns Cave, step onto the pressure plate inside the hollow column to open the hidden room."
+ ],
+"TreasureOfLamda_Dream2": [
+  "At Coliseum Ruins, give a soldier's claymore to the statue missing its blade to reveal the hidden chamber."
+ ],
+"TreasureOfLamda_Dream3": [
+  "At the ruins near Ludfo's Bog around midday, line up the shadows of the two columns to unlock the secret entrance."
+ ],
+"TreasureOfLamda_Gerudo": [
+  "Use a mirror in the valley by the Eighth Heroine statue to shine sunlight onto the statue's doorway."
+ ],
+"TreasureOfLamda_Pirate": [
+  "Go inside Cape Cales Cliffbase Cave and whistle to open the pirate door."
+ ],
+"TreasureOfLamda_FierceDeity": [
+  "Find the three armor pieces hidden at Akkala Citadel Ruins Summit Cave, Skull Lake Cave, and Ancient Tree Stump.",
+  "1 of 3 done. Find the remaining armor pieces at Akkala Citadel Ruins Summit Cave, Skull Lake Cave, and Ancient Tree Stump.",
+  "2 of 3 done. Find the remaining armor piece at Akkala Citadel Ruins Summit Cave, Skull Lake Cave, or Ancient Tree Stump.",
+  "Put on all three armor pieces and return to Cephla Lake Cave to open the hidden door."
+ ],
+"TreasureOfLamda_DuelPeak": [
+  "Enter the two facing caves on Dueling Peaks and arrange the stones inside the lower cave to match the upper cave's pattern."
+ ],
+"ArrowMeister_Momo": [
+  "Bring an ice fruit to Molli in Rito Village."
+ ],
+"GoronReturntoNature": [
+  "Go to Lake Ferona Cave at midday, photograph the circular shaft of sunlight on the ground, and show it to Tray."
+ ],
+"HourseInnChallenge004": [
+  "Smash the ore deposit by Parcy with a single powerful strike to claim the gems inside."
+ ],
+"Lodge_Chemical001": [
+  "Defeat all the monsters gathered outside the cabin.",
+  "Talk to Jogo and Yammo now that the cabin entrance is clear.",
+  "Make room in your bag, then talk to Jogo and Yammo for your reward."
+ ],
+"InnNeverReturns": [
+  "Check the survey-team tent on the ring ruin to find Ollie asleep, and wake him with a hearty truffle.",
+  "Head back to the inn in Kakariko Village to see Ollie and collect your reward."
+ ],
+"Parasail_ChuchuDesign": [
+  "Snap a photo of a blue Chuchu and show it to Sayge at the Kochi Dye Shop in Hateno Village."
+ ],
+"RescueHost": [
+  "Clear all the boxes and clutter stacked inside Gerudo Canyon Stable using Ultrahand.",
+  "Register at an active stable, then return to Piaffe to receive your Pony Point."
+ ],
+"Gerudo_UrbosaWeapon": [
+  "Give Isha in Gerudo Town a Gerudo shield, a Gerudo scimitar, 10 flint, and 4 diamonds."
+ ],
+"Uotori_Designer": [
+  "Cook seafood curry (a porgy, Hylian rice, and Goron spice) and bring it to Ralera in Lurelin Village.",
+  "Cool Ralera off with a gust of wind from a Korok frond or Tulin's ability."
+ ],
+"MeatRock": [
+  "Carry a rock roast back to Chef Cooke at Bedrock Bistro.",
+  "Make room in your bag, then talk to Chef Cooke for your reward."
+ ],
+"Zora_RuttaTreasure": [
+  "Dive below the long bridge leading toward Zora's Domain and glide through the waterfall cavern to find the hidden chest."
+ ],
+"HorseInnChallenge003": [
+  "Drop a Zonai charge into the device dispenser in front of Pulcho to show him how capsules come out."
+ ],
+"MakeAChampionsWeapon_Goron": [
+  "Bring Fugo in Goron City a cobble crusher, 3 diamonds, and 5 flint to forge the Boulder Breaker."
+ ],
+"FindWhiteHorse": [
+  "Sneak up on the dappled horse Spot nearby, tame him, and ride him back to Lester at Lookout Landing."
+ ],
+"TheStrongestWeapon": [
+  "Fuse a Lynel horn onto a weapon (try the Lynel near Tempest Gulch) and show it to Chabi at East Akkala Stable."
+ ],
+"Hack_GuardGoods": [
+  "Shoot down or defeat the flying monsters circling above Huck and his supplies.",
+  "Let Huck know the sky is clear so he can continue his delivery."
+ ],
+"Hateno_TellMeTeacher02": [
+  "Cook monster curry (Goron spice, Hylian rice, and monster extract from Tarrey Town) and give it to Symin."
+ ],
+"RescueVehicle01": [
+  "Attach rockets or fans to the mine cart and send Mota out of the cave.",
+  "Make room in your bag, then talk to Mota for your reward."
+ ],
+"CarryGoronKid2": [
+  "Meet Dugby by the mine-cart tracks between 8:00 and 20:00.",
+  "Clear the boulders off the tracks and power the mine cart to ride Dugby to the end.",
+  "Make room in your bag, then talk to Dugby for your reward."
+ ],
+"Nazley_DigCave": [
+  "Break through the fallen rocks blocking the cave entrance for Mazli.",
+  "Talk to Mazli once the cave entrance is open."
+ ],
+"CarryStone": [
+  "Head into the cave near East Reservoir Lake and carry one blue stone back to Ledo."
+ ],
+"MushroomSisters_2": [
+  "Clear out the monsters occupying Nat and Meghyn's tent inside Mount Drena Foothill Cave.",
+  "Go back to Snowfield Stable and let Nat and Meghyn know their tent is safe.",
+  "Make room in your bag, then talk to Nat for your reward."
+ ],
+"GoneSnowQueen": [
+  "Look for Fin's smoke signals on Biron Snowshelf to check on the search for Selmie.",
+  "Follow Selmie's shield-surfing tracks nearby to find the cave she slid into.",
+  "Break through the rocks inside the cave so Selmie can escape.",
+  "Visit Selmie at her lodge northwest of Hebra Peak to claim her thanks."
+ ],
+"Zora_Enemy_hunt": [
+  "Defeat all the monsters at the camp on the north side of Ja'Abu Ridge.",
+  "Report back to Gaddison in Zora's Domain once the fort is clear."
+ ],
+"GerudoCanyon_TumbleweedSweep": [
+  "Destroy or clear out all the tumbleweeds piling up in Barles's area.",
+  "Make room in your bag, then talk to Barles for your reward."
+ ],
+"EightHeroStatues": [
+  "Photograph every hidden heroine stele inside the Gerudo Shelter and show the pictures to Rotana."
+ ],
+"GoronPond": [
+  "Go to the Lizard Lakes on Death Mountain's north slope and blast open the entrance between the two lakes."
+ ],
+"TakeOfIce": [
+  "Freeze water in the cold shade to form a block of ice as wide as Anche's alcove.",
+  "Resize or melt the ice block so it fits snugly inside the alcove for Anche."
+ ],
+"BuildingMaterialsTutorial": [
+  "Pick up the loose plank nearby and fit it onto the unfinished roof of the Lookout Landing mini-stable for Karson."
+ ],
+"Connect_AkkareMaze": [
+  "Enter the Akkala Sea labyrinth and reach its inner ring to hear the voice's clue about the sky above.",
+  "Launch up to the south side of the Lomei Sky Labyrinth above the Akkala Sea.",
+  "Activate all four hidden terminals inside the floating Lomei Sky Labyrinth.",
+  "1 of 4 done. Activate the remaining terminals inside the floating Lomei Sky Labyrinth.",
+  "2 of 4 done. Activate the remaining terminals inside the floating Lomei Sky Labyrinth.",
+  "3 of 4 done. Activate the remaining terminal inside the floating Lomei Sky Labyrinth.",
+  "Climb onto the roof of the Lomei Sky Labyrinth and activate the fifth terminal.",
+  "Dive from the sky labyrinth straight down into the chasm below to finish the prophecy."
+ ],
+"AisyaRescue": [
+  "Search the Toruma Dunes in the desert to find the missing jewelry shop owner Isha.",
+  "Defeat the Molduga circling around Isha so she can move safely.",
+  "Visit Isha back at her jewelry shop in Gerudo Town for your reward."
+ ],
+"Raise_GoddesStatue": [
+  "Travel to the restored Mother Goddess Statue inside the Forgotten Temple."
+ ],
+"EightHeroStatues_After": [
+  "Track down the missing spirit orbs around Gerudo and place one in each of the seven heroine statues.",
+  "Enter the newly opened room to see what the statues revealed.",
+  "Carry the giant orb from the hidden room to the underground sanctuary beneath the North Gerudo Ruins.",
+  "Go down into the newly unlocked sanctuary beneath the North Gerudo Ruins and read the stele inside.",
+  "Return to Rotana in Gerudo Town to share what you discovered."
+ ],
+"Createshinguard": [
+  "Explore inside the fish-shaped sky island above Zora's Domain to find the chest with the Zora helm."
+ ],
+"Connect_TabantaMaze": [
+  "Complete the northeast Tabantha ground labyrinth to unlock the clue for the sky labyrinth above.",
+  "Reach the west side of the North Lomei Sky Labyrinth above northeast Tabantha.",
+  "Activate all four hidden terminals inside the floating North Lomei Sky Labyrinth.",
+  "1 of 4 done. Activate the remaining terminals inside the floating North Lomei Sky Labyrinth.",
+  "2 of 4 done. Activate the remaining terminals inside the floating North Lomei Sky Labyrinth.",
+  "3 of 4 done. Activate the remaining terminal inside the floating North Lomei Sky Labyrinth.",
+  "Climb to the roof of the North Lomei Sky Labyrinth and activate the final terminal.",
+  "Dive straight down from the sky labyrinth into the chasm below to complete the trial."
+ ],
+"RitoBridgeRepair": [
+  "Talk to the carpenter Karson at Lookout Landing and ask him to help fix the Rito rope bridge.",
+  "Return to Gesane and Juannelle at the broken bridge to let them know help is on the way.",
+  "Bring 20 bundles of wood to Karson at the bridge site so he can rebuild it."
+ ],
+"Mack_SecretBase": [
+  "Bring 4 blue nightshades and 2 giant brightbloom seeds to Oaki inside the Deku Tree's mouth."
+ ],
+"CDungeon_AllDone": [
+  "Visit the Temple of Time on the Great Sky Island to collect the reward for completing every Shrine of Light."
+ ],
+"Connect_GerudoMaze": [
+  "Solve the eastern Gerudo ground labyrinth to receive the clue leading into the sky above.",
+  "Head up to the north side of the South Lomei Sky Labyrinth above eastern Gerudo.",
+  "Activate all four hidden terminals inside the floating South Lomei Sky Labyrinth.",
+  "1 of 4 done. Activate the remaining terminals inside the floating South Lomei Sky Labyrinth.",
+  "2 of 4 done. Activate the remaining terminals inside the floating South Lomei Sky Labyrinth.",
+  "3 of 4 done. Activate the remaining terminal inside the floating South Lomei Sky Labyrinth.",
+  "Go to the top floor of the South Lomei Sky Labyrinth and trigger the new terminal.",
+  "Dive from the sky labyrinth all the way down into the chasm below to finish the prophecy."
+ ],
+"Circuit_Ichikara": [
+  "Build any vehicle using Fernison's special steering stick and talk to her to start the Tarrey Town Race.",
+  "Talk to Fernison to attempt the Tarrey Town Race again.",
+  "Time ran out. Speak with Fernison to retry the race.",
+  "Hit every light ring and return to the start within the time limit without letting go of the steering stick.",
+  "Make room in your bag, then talk to Fernison for your reward."
+ ],
+"Our_Treasure": [
+  "Use logs or planks to reach the chest sitting in the middle of the bog for Domidak and Prissen."
+ ],
+"RestaurantInTheWell": [
+  "Cook a failed dish (dubious food or rock-hard food) and give it to Moza inside the well."
+ ],
+"JobSunazarashi": [
+  "Attach a sleigh to a sand seal by Pokki so she can ride out into the desert.",
+  "Steer Pokki on the sand-seal sleigh out to the East Gerudo Ruins.",
+  "Speak with Pokki at the East Gerudo Ruins to finish the trip."
+ ],
+"CookAtBaseCamp": [
+  "Give Burmano an apple in the Lookout Landing Emergency Shelter."
+ ],
+"GerudoDesertTreasure": [
+  "Follow the direction the swordswoman statue on the sand points to find a cave holding the hidden chest."
+ ],
+"Hateno_WhatToPlant": [
+  "Talk to Uma in Hateno Village and pick a crop for her to grow in your garden plot.",
+  "Check back with Uma after your first crop grows."
+ ],
+"DefeatHugeEnemy_6": [
+  "Talk to Gralens at Lookout Landing to get the lead on the giant monster in the Depths.",
+  "Track down and defeat the massive monster lurking in the Depths.",
+  "Report your victory to Gralens at Lookout Landing."
+ ],
+"DefeatHugeEnemy_4": [
+  "Head to the West Hebra Sky Archipelago and defeat the giant block-like monster there.",
+  "Tell Gralens at Lookout Landing that the sky giant is defeated."
+ ],
+"DefeatHugeEnemy_5": [
+  "Defeat the three-headed monster guarding the Bridge of Hylia in Faron.",
+  "Report back to Gralens at Lookout Landing after beating it."
+ ],
+"NowInTheVillageOfLurelin": [
+  "Find Lurelin's village head Rozel near the southeast coast to learn how the villagers are doing.",
+  "Return to Lookout Landing and let Mubs and Garini know everyone escaped safely."
+ ],
+"DefeatHugeEnemy_3": [
+  "Go to Trilby Plain near Woodland Stable and defeat the Hinox there.",
+  "Let Gralens at Lookout Landing know the Hinox is down."
+ ],
+"DefeatHugeEnemy_2": [
+  "Travel to the East Barrens in the Gerudo Desert and defeat the Molduga there.",
+  "Report your win over the Molduga to Gralens at Lookout Landing."
+ ],
+"DefeatHugeEnemy_1": [
+  "Head to North Akkala Foothill and defeat the Stone Talus spotted there.",
+  "Tell Gralens at Lookout Landing that the Stone Talus is defeated."
+ ],
+"TreasureHunt_kokiri": [
+  "Search above the Deku Tree's face for a forest dweller's sword and spear, then show them to Walton.",
+  "Look below the Deku Tree's face for a forest dweller's shield and show it to Walton."
+ ],
+"Big_Rotate": [
+  "Take a photo of the whirlpool in Lake Hylia and show it to Kula.",
+  "Take a photo of a swirling quicksand sinkhole in the desert and show it to Kula."
+ ],
+"MushroomSisters_3": [
+  "Follow the steam rising over Sturnida Basin in Hebra to locate the glowing mushroom cave.",
+  "Find Nat and Meghyn inside the mushroom haven deep within the cave to finish up."
  ]
 }
