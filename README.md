@@ -116,6 +116,6 @@ To run several mods together, merge them with [TKMM](https://tkmm.org).
 
 ## Roadmap
 
-- Voice Memories playback *(not working yet: the page in the app only has a sample of the places, and no recordings)*
+- **Voice Memories:** Tracks all 240 *Tears of the Kingdom – Nintendo Switch 2 Edition* Voice Memory locations (35 Rauru in the Sky, 150 Zelda on the Surface, 55 Master Kohga in the Depths), triggers them automatically when Link walks up to a spot, puts them on the map and in *What's Closest*, and syncs heard progress with the Switch 2 overlay. Bring your own recordings via a local `.zip`/audio import or a custom Pack URL (with optional *Download for Offline*); see [`docs/voice-packs.md`](docs/voice-packs.md). No copyrighted audio is included or hosted.
 - Optional local AI TTS addon *(currently uses native phone TTS)*
 - *Breath of the Wild* (Switch 2 Edition) & *Ocarina of Time* support

@@ -14,6 +14,7 @@ import re
 import secrets
 import socket
 import struct
+import tempfile
 import threading
 import time
 import uuid
@@ -21,10 +22,11 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 
 import save_parser
+import voices as voices_mod
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC_DIR = ROOT / "public"
@@ -33,6 +35,8 @@ DATA_PATH = DATA_DIR / "items.json"
 ACTOR_NAMES_PATH = DATA_DIR / "actor_names.json"
 MODS_PATH = DATA_DIR / "mods.json"
 QUESTS_PATH = DATA_DIR / "quests.json"
+VOICES_PATH = DATA_DIR / "voices.json"
+VOICES_DIR = DATA_DIR / "voices"
 NOTES_PATH = DATA_DIR / "notes.json"
 CHOICE_PATH = DATA_DIR / "choice.json"
 NOTES_AUDIO_DIR = DATA_DIR / "notes_audio"
@@ -214,17 +218,20 @@ class Choice:
     counts on both. Same rules as android/.../Choice.java."""
 
     MAX_SKIPS = 64
-    LIMITS = {"goal": 0xFFFFFFFF, "only": 8, "kinds": 255}
+    LIMITS = {"goal": 0xFFFFFFFF, "only": 9, "kinds": 511}
 
     def __init__(self, saved: Any = None) -> None:
         self.rev = 0
-        self.values: dict[str, Any] = {"goal": 0, "only": 0, "kinds": 255, "skips": []}
+        self.values: dict[str, Any] = {"goal": 0, "only": 0, "kinds": 511, "skips": []}
         self.answered = 0.0
         if isinstance(saved, dict):
             try:
+                v = int(saved.get("v", 1))
                 self._set(saved, saved.get("rev", 0))
-                if "v" not in saved:  # from before Addison's signs had a switch: they start switched on
+                if v < 2:  # from before Addison's signs had a switch: they start switched on
                     self.values["kinds"] |= 128
+                if v < 3:  # from before Voice Memories had a switch: they start switched on
+                    self.values["kinds"] |= 256
             except (ValueError, TypeError):
                 pass
 
@@ -320,6 +327,7 @@ class AppState:
         self.photos: list[dict[str, Any]] = _read_json_list(PHOTOS_PATH)
         self.live_flags: dict[str, Any] = _read_json_dict(LIVE_FLAGS_PATH)
         self.choice = Choice(_read_json_dict(CHOICE_PATH))
+        self.voices = voices_mod.VoiceManager(VOICES_PATH, VOICES_DIR)
         self.token, self.sessions = _load_auth()
         self.pair_code: str | None = None
         self.pair_code_expires: float = 0.0
@@ -1005,7 +1013,9 @@ def udp_listener(udp_port: int) -> None:
                 elif payload.get("type") == "choice":
                     with STATE.lock:
                         if STATE.choice.take(payload):
-                            _write_json_list(CHOICE_PATH, {**STATE.choice.json(), "v": 2})
+                            _write_json_list(CHOICE_PATH, {**STATE.choice.json(), "v": 3})
+                elif payload.get("type") == "voices":
+                    STATE.voices.take(payload)
                 else:
                     STATE.update_live(payload, from_udp=True)
                     if "ch" in payload:
@@ -1013,6 +1023,10 @@ def udp_listener(udp_port: int) -> None:
                             answer = STATE.choice.answer(int(payload["ch"]), STATE.token, time.time())
                         if answer:
                             sock.sendto(answer.encode("utf-8"), addr)
+                    if "vr" in payload:
+                        vanswer = STATE.voices.answer(int(payload["vr"]), STATE.token, time.time())
+                        if vanswer:
+                            sock.sendto(vanswer.encode("utf-8"), addr)
         except Exception:
             continue
 
@@ -1272,6 +1286,7 @@ class NotesHandler(BaseHTTPRequestHandler):
                 live["save_ts"] = STATE.last_sync.get("timestamp")
                 live["sharing_rev"] = STATE.sharing_rev
                 live["choice_rev"] = STATE.choice.rev
+                live["voice_rev"] = STATE.voices.rev
                 rem = STATE.switch_pair_expires - time.time()
                 live["pair_window_sec"] = int(math.ceil(rem)) if rem > 0 else 0
             self._send_json(200, live)
@@ -1280,6 +1295,38 @@ class NotesHandler(BaseHTTPRequestHandler):
             with STATE.lock:
                 notes = list(STATE.notes)
             self._send_json(200, notes)
+            return
+        if path == "/api/voices":
+            self._send_json(200, STATE.voices.snapshot())
+            return
+        if path == "/api/voices/download-status":
+            with STATE.voices.lock:
+                st = dict(STATE.voices.download_state)
+            self._send_json(200, st)
+            return
+        if path.startswith("/api/voices/audio/"):
+            vid = path[len("/api/voices/audio/") :].strip("/")
+            found = STATE.voices.audio_file(vid)
+            if not found:
+                self._send_json(404, {"error": "Audio not found"})
+                return
+            fpath, ctype = found
+            self._send_audio_range(fpath, ctype)
+            return
+        if path.startswith("/api/voices/portrait/"):
+            sp = path[len("/api/voices/portrait/") :].strip("/")
+            found = STATE.voices.portrait_file(sp)
+            if not found:
+                self._send_json(404, {"error": "Portrait not found"})
+                return
+            fpath, ctype = found
+            data = fpath.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
             return
         if path.startswith("/api/notes/") and path.endswith("/audio"):
             rid = path[len("/api/notes/") : -len("/audio")]
@@ -1369,17 +1416,100 @@ class NotesHandler(BaseHTTPRequestHandler):
         )
         self._send_bytes(200, target.read_bytes(), ctype)
 
+    def _send_audio_range(self, fpath: Path, ctype: str) -> None:
+        size = fpath.stat().st_size
+        rng = self.headers.get("Range")
+        start, end = 0, size - 1
+        status = 200
+        if rng and rng.startswith("bytes="):
+            spec = rng[6:].split(",", 1)[0].strip()
+            m = re.fullmatch(r"(\d*)-(\d*)", spec)
+            if not m or (not m.group(1) and not m.group(2)):
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if m.group(1):
+                start = int(m.group(1))
+                end = int(m.group(2)) if m.group(2) else size - 1
+            else:
+                suffix = int(m.group(2))
+                start = max(0, size - suffix)
+            if start >= size or end < start:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            end = min(end, size - 1)
+            status = 206
+        length = max(0, end - start + 1)
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        with fpath.open("rb") as f:
+            f.seek(start)
+            left = length
+            while left > 0:
+                chunk = f.read(min(65536, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
     def do_POST(self) -> None:
         if self._from_other_site():
             self._refuse(403, "Request from another site")
+            return
+        path = urlparse(self.path).path
+        if path == "/api/voices/import":
+            if not self._is_authorized():
+                self._send_json(401, {"error": "Unauthorized — pair this device first"})
+                return
+            self._handle_voice_import()
             return
         body = self._read_body()
         if body is None:
             return
         try:
-            self._post(urlparse(self.path).path, body)
+            self._post(path, body)
         except (ValueError, TypeError, AttributeError, OverflowError) as exc:
             self._refuse(400, f"Invalid request: {exc}")
+
+    def _handle_voice_import(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            self._send_json(400, {"error": "Invalid Content-Length"})
+            return
+        if length <= 0 or length > voices_mod.MAX_IMPORT_BYTES:
+            self._send_json(413 if length > voices_mod.MAX_IMPORT_BYTES else 400, {"error": "Upload size out of range (max 512 MB)"})
+            return
+        filename = unquote(self.headers.get("X-Filename") or "pack.zip")
+        STATE.voices.storage_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(STATE.voices.storage_dir), suffix=".upload.tmp")
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as out:
+                left = length
+                while left > 0:
+                    chunk = self.rfile.read(min(65536, left))
+                    if not chunk:
+                        raise ValueError("Upload cut off")
+                    out.write(chunk)
+                    left -= len(chunk)
+            res = STATE.voices.import_stream_file(filename, tmp_path)
+            self._send_json(200, res)
+        except Exception as exc:
+            self._send_json(400, {"error": str(exc) or "Import failed"})
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
     def _post(self, path: str, body: bytes) -> None:
 
@@ -1508,11 +1638,41 @@ class NotesHandler(BaseHTTPRequestHandler):
             try:
                 with STATE.lock:
                     if STATE.choice.change(json.loads(body.decode("utf-8"))):
-                        _write_json_list(CHOICE_PATH, {**STATE.choice.json(), "v": 2})
+                        _write_json_list(CHOICE_PATH, {**STATE.choice.json(), "v": 3})
                     chosen = STATE.choice.json()
                 self._send_json(200, chosen)
             except (ValueError, TypeError, AttributeError):
                 self._send_json(400, {"error": "Invalid choice"})
+            return
+
+        if path == "/api/voices/heard":
+            try:
+                req = json.loads(body.decode("utf-8")) if body else {}
+                if req.get("reset"):
+                    res = STATE.voices.set_heard(reset=True)
+                else:
+                    ids = req.get("ids") if isinstance(req.get("ids"), list) else ([str(req["id"])] if "id" in req else [])
+                    res = STATE.voices.set_heard([str(x) for x in ids], bool(req.get("heard", True)))
+                self._send_json(200, res)
+            except (ValueError, TypeError):
+                self._send_json(400, {"error": "Invalid voice heard payload"})
+            return
+
+        if path == "/api/voices/config":
+            try:
+                req = json.loads(body.decode("utf-8")) if body else {}
+                self._send_json(200, STATE.voices.set_config(req))
+            except (ValueError, TypeError) as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if path == "/api/voices/download":
+            try:
+                req = json.loads(body.decode("utf-8")) if body else {}
+                url_ov = str(req["url"]) if "url" in req and req["url"] is not None else None
+                self._send_json(200, STATE.voices.start_download(url_ov))
+            except (ValueError, TypeError) as exc:
+                self._send_json(400, {"error": str(exc)})
             return
 
         if path == "/api/live":
@@ -1622,6 +1782,12 @@ class NotesHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path.startswith("/api/") and not self._is_authorized():
             self._send_json(401, {"error": "Unauthorized — pair this device first"})
+            return
+        if path == "/api/voices/download":
+            self._send_json(200, STATE.voices.cancel_download())
+            return
+        if path == "/api/voices/pack":
+            self._send_json(200, STATE.voices.remove_pack())
             return
         for prefix, attr, fpath in (
             ("/api/notes/", "notes", NOTES_PATH),

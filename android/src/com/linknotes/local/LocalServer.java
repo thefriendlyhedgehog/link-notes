@@ -69,6 +69,7 @@ public final class LocalServer {
     private JSONObject modsOverlay;
     private JSONArray itemsArray;
     private JSONArray quests = new JSONArray();
+    private VoiceState voices;
     private Map<String, String> actorNames = new HashMap<>();
 
     private JSONObject summary;
@@ -139,6 +140,13 @@ public final class LocalServer {
             quests = new JSONArray(new String(readAsset("data/quests.json"), StandardCharsets.UTF_8));
         } catch (Exception e) {
             Log.w(TAG, "quests.json not loaded", e);
+        }
+        try {
+            JSONArray voicesArr = new JSONArray(new String(readAsset("data/voices.json"), StandardCharsets.UTF_8));
+            voices = new VoiceState(voicesArr, new File(dataDir, "voices"));
+        } catch (Exception e) {
+            Log.w(TAG, "voices.json not loaded", e);
+            voices = new VoiceState(new JSONArray(), new File(dataDir, "voices"));
         }
 
         try {
@@ -288,6 +296,10 @@ public final class LocalServer {
                         }
                         continue;
                     }
+                    if ("voices".equals(ptype)) {
+                        voices.take(obj);
+                        continue;
+                    }
                     updateLive(obj, true);
                     if (obj.has("ch")) {
                         String answer;
@@ -295,6 +307,13 @@ public final class LocalServer {
                         if (answer != null) {
                             byte[] ab = answer.getBytes(StandardCharsets.UTF_8);
                             udpSocket.send(new DatagramPacket(ab, ab.length, pkt.getSocketAddress()));
+                        }
+                    }
+                    if (obj.has("vr")) {
+                        String vanswer = voices.answer(obj.getLong("vr"), bridgeToken, System.currentTimeMillis());
+                        if (vanswer != null) {
+                            byte[] vb = vanswer.getBytes(StandardCharsets.UTF_8);
+                            udpSocket.send(new DatagramPacket(vb, vb.length, pkt.getSocketAddress()));
                         }
                     }
                 } catch (Exception ignored) {}
@@ -331,7 +350,7 @@ public final class LocalServer {
             String path = URLDecoder.decode(qIdx >= 0 ? rawTarget.substring(0, qIdx) : rawTarget, "UTF-8");
 
             Map<String, String> headers = new HashMap<>();
-            int contentLen = 0;
+            long contentLen = 0;
             String line;
             while ((line = readLine(in)) != null && !line.isEmpty()) {
                 int c = line.indexOf(':');
@@ -340,7 +359,7 @@ public final class LocalServer {
                     String v = line.substring(c + 1).trim();
                     headers.put(k, v);
                     if ("content-length".equals(k)) {
-                        try { contentLen = Integer.parseInt(v); } catch (NumberFormatException e) { contentLen = -1; }
+                        try { contentLen = Long.parseLong(v); } catch (NumberFormatException e) { contentLen = -1; }
                     }
                 }
             }
@@ -356,12 +375,49 @@ public final class LocalServer {
             }
             boolean authed = isLocal || isAuthorized(headers);
 
+            // Stream large Voice Pack uploads directly to a temp file (no full-zip RAM buffering).
+            if ("POST".equals(method) && "/api/voices/import".equals(path)) {
+                if (!authed) {
+                    sendJson(out, 401, "{\"error\":\"Unauthorized\"}");
+                    return;
+                }
+                if (contentLen <= 0 || contentLen > VoiceState.MAX_IMPORT_BYTES) {
+                    sendJson(out, contentLen > VoiceState.MAX_IMPORT_BYTES ? 413 : 400,
+                            "{\"error\":\"Upload size out of range (max 512 MB)\"}");
+                    return;
+                }
+                String fname = URLDecoder.decode(headers.getOrDefault("x-filename", "pack.zip"), "UTF-8");
+                File tmp = File.createTempFile("voice_import_", ".tmp", ctx.getCacheDir());
+                try {
+                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                        byte[] buf = new byte[65536];
+                        long left = contentLen;
+                        while (left > 0) {
+                            int want = (int) Math.min(buf.length, left);
+                            int r = in.read(buf, 0, want);
+                            if (r <= 0) throw new IOException("Upload was cut off");
+                            fos.write(buf, 0, r);
+                            left -= r;
+                        }
+                    }
+                    JSONObject res = voices.importFile(fname, tmp);
+                    sendJson(out, 200, res.toString());
+                } catch (Exception e) {
+                    JSONObject err = new JSONObject();
+                    err.put("error", e.getMessage() == null ? "Import failed" : e.getMessage());
+                    sendJson(out, 400, err.toString());
+                } finally {
+                    tmp.delete();
+                }
+                return;
+            }
+
             if (contentLen < 0 || contentLen > (authed ? MAX_BODY : MAX_BODY_UNPAIRED)) {
                 if (authed) sendJson(out, 413, "{\"error\":\"Upload is too large\"}");
                 else sendJson(out, 401, "{\"error\":\"Unauthorized\"}");
                 return;
             }
-            byte[] body = readExact(in, contentLen);
+            byte[] body = readExact(in, (int) contentLen);
             if (body == null) { // the sender stopped halfway, for example when the game closes its save
                 sendJson(out, 400, "{\"error\":\"Upload was cut off\"}");
                 return;
@@ -374,7 +430,7 @@ public final class LocalServer {
 
             try {
                 if ("GET".equals(method)) {
-                    handleGet(path, authed, isLocal, out);
+                    handleGet(path, headers, authed, isLocal, out);
                 } else if ("POST".equals(method)) {
                     handlePost(path, headers, body, authed, isLocal, out);
                 } else if ("DELETE".equals(method)) {
@@ -413,7 +469,7 @@ public final class LocalServer {
         return false;
     }
 
-    private void handleGet(String path, boolean authed, boolean isLocal, OutputStream out) throws Exception {
+    private void handleGet(String path, Map<String, String> headers, boolean authed, boolean isLocal, OutputStream out) throws Exception {
         if (path.startsWith("/api/")) {
             if (!authed) {
                 sendJson(out, 401, "{\"error\":\"Unauthorized — pair this device first\"}");
@@ -442,6 +498,7 @@ public final class LocalServer {
                     lv.put("save_ts", lastSync.opt("timestamp"));
                     lv.put("sharing_rev", sharingRev);
                     lv.put("choice_rev", choice.rev());
+                    lv.put("voice_rev", voices.rev());
                     long remMs = switchPairExpiresMs - System.currentTimeMillis();
                     lv.put("pair_window_sec", remMs > 0 ? (int) ((remMs + 999) / 1000) : 0);
                 }
@@ -458,6 +515,36 @@ public final class LocalServer {
                 String json;
                 synchronized (lock) { json = notes.toString(); }
                 sendJson(out, 200, json);
+                return;
+            }
+            if ("/api/voices".equals(path)) {
+                sendJson(out, 200, voices.snapshot().toString());
+                return;
+            }
+            if ("/api/voices/download-status".equals(path)) {
+                sendJson(out, 200, voices.downloadStatus().toString());
+                return;
+            }
+            if (path.startsWith("/api/voices/audio/")) {
+                String id = sanitizeId(path.substring("/api/voices/audio/".length()));
+                String[] mime = new String[1];
+                File af = voices.audioFile(id, mime);
+                if (af == null || !af.isFile()) {
+                    sendJson(out, 404, "{\"error\":\"Audio not found\"}");
+                    return;
+                }
+                sendAudioRange(out, af, mime[0], headers.get("range"));
+                return;
+            }
+            if (path.startsWith("/api/voices/portrait/")) {
+                String sp = sanitizeId(path.substring("/api/voices/portrait/".length()));
+                String[] mime = new String[1];
+                File pf = voices.portraitFile(sp, mime);
+                if (pf == null || !pf.isFile()) {
+                    sendJson(out, 404, "{\"error\":\"Portrait not found\"}");
+                    return;
+                }
+                sendResponse(out, 200, mime[0], readFileBytes(pf), null);
                 return;
             }
             if (path.startsWith("/api/notes/") && path.endsWith("/audio")) {
@@ -649,6 +736,54 @@ public final class LocalServer {
                 return;
             }
             sendJson(out, 200, json);
+            return;
+        }
+
+        if ("/api/voices/heard".equals(path)) {
+            try {
+                JSONObject req = body.length > 0 ? new JSONObject(new String(body, StandardCharsets.UTF_8)) : new JSONObject();
+                JSONObject res;
+                if (req.optBoolean("reset", false)) {
+                    res = voices.setHeard(null, false, true);
+                } else {
+                    List<String> ids = new ArrayList<>();
+                    JSONArray arr = req.optJSONArray("ids");
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) ids.add(arr.optString(i, ""));
+                    } else if (req.has("id")) {
+                        ids.add(req.optString("id", ""));
+                    }
+                    res = voices.setHeard(ids, req.optBoolean("heard", true), false);
+                }
+                sendJson(out, 200, res.toString());
+            } catch (Exception e) {
+                sendJson(out, 400, "{\"error\":\"Invalid voice heard payload\"}");
+            }
+            return;
+        }
+
+        if ("/api/voices/config".equals(path)) {
+            try {
+                JSONObject req = body.length > 0 ? new JSONObject(new String(body, StandardCharsets.UTF_8)) : new JSONObject();
+                sendJson(out, 200, voices.setConfig(req).toString());
+            } catch (Exception e) {
+                JSONObject err = new JSONObject();
+                err.put("error", e.getMessage() == null ? "Invalid config" : e.getMessage());
+                sendJson(out, 400, err.toString());
+            }
+            return;
+        }
+
+        if ("/api/voices/download".equals(path)) {
+            try {
+                JSONObject req = body.length > 0 ? new JSONObject(new String(body, StandardCharsets.UTF_8)) : new JSONObject();
+                String urlOv = req.has("url") && !req.isNull("url") ? req.optString("url", "") : null;
+                sendJson(out, 200, voices.startDownload(urlOv).toString());
+            } catch (Exception e) {
+                JSONObject err = new JSONObject();
+                err.put("error", e.getMessage() == null ? "Invalid download request" : e.getMessage());
+                sendJson(out, 400, err.toString());
+            }
             return;
         }
 
@@ -899,6 +1034,14 @@ public final class LocalServer {
             sendJson(out, 200, "{\"ok\":true}");
             return;
         }
+        if ("/api/voices/download".equals(path)) {
+            sendJson(out, 200, voices.cancelDownload().toString());
+            return;
+        }
+        if ("/api/voices/pack".equals(path)) {
+            sendJson(out, 200, voices.removePack().toString());
+            return;
+        }
         if (path.startsWith("/api/photos/")) {
             String id = sanitizeId(path.substring("/api/photos/".length()));
             synchronized (lock) {
@@ -915,7 +1058,80 @@ public final class LocalServer {
     }
 
     private void saveChoice() throws Exception {
-        writeFileBytes(new File(dataDir, "choice.json"), choice.json().put("v", 2).toString().getBytes(StandardCharsets.UTF_8));
+        writeFileBytes(new File(dataDir, "choice.json"), choice.json().put("v", 3).toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void sendAudioRange(OutputStream out, File af, String mime, String rangeHdr) throws IOException {
+        long size = af.length();
+        long start = 0, end = Math.max(0, size - 1);
+        int status = 200;
+        if (rangeHdr != null && rangeHdr.startsWith("bytes=")) {
+            String spec = rangeHdr.substring(6).split(",", 2)[0].trim();
+            int dash = spec.indexOf('-');
+            if (dash < 0) {
+                sendRangeNotSatisfiable(out, size);
+                return;
+            }
+            String s1 = spec.substring(0, dash).trim();
+            String s2 = spec.substring(dash + 1).trim();
+            try {
+                if (!s1.isEmpty()) {
+                    start = Long.parseLong(s1);
+                    end = s2.isEmpty() ? size - 1 : Long.parseLong(s2);
+                } else if (!s2.isEmpty()) {
+                    long suffix = Long.parseLong(s2);
+                    start = Math.max(0, size - suffix);
+                    end = size - 1;
+                } else {
+                    sendRangeNotSatisfiable(out, size);
+                    return;
+                }
+            } catch (NumberFormatException e) {
+                sendRangeNotSatisfiable(out, size);
+                return;
+            }
+            if (start < 0 || start >= size || end < start) {
+                sendRangeNotSatisfiable(out, size);
+                return;
+            }
+            end = Math.min(end, size - 1);
+            status = 206;
+        }
+        long length = size == 0 ? 0 : (end - start + 1);
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 ").append(status).append(status == 206 ? " Partial Content\r\n" : " OK\r\n");
+        sb.append("Content-Type: ").append(mime).append("\r\n");
+        sb.append("Accept-Ranges: bytes\r\n");
+        sb.append("Cache-Control: no-store\r\n");
+        if (status == 206) sb.append("Content-Range: bytes ").append(start).append("-").append(end).append("/").append(size).append("\r\n");
+        sb.append("Content-Length: ").append(length).append("\r\n");
+        sb.append("Connection: close\r\n\r\n");
+        out.write(sb.toString().getBytes(StandardCharsets.US_ASCII));
+        try (FileInputStream fis = new FileInputStream(af)) {
+            if (start > 0) {
+                long skipped = 0;
+                while (skipped < start) {
+                    long s = fis.skip(start - skipped);
+                    if (s <= 0) break;
+                    skipped += s;
+                }
+            }
+            byte[] buf = new byte[65536];
+            long left = length;
+            while (left > 0) {
+                int r = fis.read(buf, 0, (int) Math.min(buf.length, left));
+                if (r <= 0) break;
+                out.write(buf, 0, r);
+                left -= r;
+            }
+        }
+        out.flush();
+    }
+
+    private void sendRangeNotSatisfiable(OutputStream out, long size) throws IOException {
+        String hdr = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + size + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+        out.flush();
     }
 
     private JSONObject updateLive(JSONObject payload, boolean fromUdp) throws Exception {

@@ -18,6 +18,7 @@ cp "$ROOT/../server/data/items.json" "$BUILD/assets/data/"
 cp "$ROOT/../server/data/actor_names.json" "$BUILD/assets/data/"
 cp "$ROOT/../server/data/mods.json" "$BUILD/assets/data/"
 cp "$ROOT/../server/data/quests.json" "$BUILD/assets/data/"
+cp "$ROOT/../server/data/voices.json" "$BUILD/assets/data/"
 
 # Compile resources
 "$BT/aapt2" compile --dir "$ROOT/res" -o "$BUILD/res.zip"

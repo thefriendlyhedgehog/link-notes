@@ -77,7 +77,7 @@
               </span>
               <span class="tile-label">My Play Data</span>
             </button>
-            <button class="launcher-tile tile-voice" data-go-tab="data" data-scroll="voice-memories-card">
+            <button class="launcher-tile tile-voice" data-go-tab="voices">
               <span class="tile-icon">
                 <svg viewBox="0 0 64 64" fill="none">
                   <path d="M2 14Q16 24 30 12T62 22M4 48Q22 36 38 46T62 36M14 2Q26 18 16 38T28 62M48 2Q36 20 50 38T38 62" stroke="#c8a862" stroke-opacity="0.22" stroke-width="1.35"/>
@@ -86,7 +86,6 @@
                   <path d="M32 22c-3.5 5-6 8.2-6 11.4a6 6 0 0 0 12 0C38 30.2 35.5 27 32 22z" fill="#fff1b0" stroke="#c89e46" stroke-width="1.2"/>
                 </svg>
               </span>
-              <span class="tile-badge">Soon</span>
               <span class="tile-label">Voice Memories</span>
             </button>
             <button class="launcher-tile tile-item" data-go-tab="sharing">
@@ -175,15 +174,6 @@
           </div>
           <button class="icon-btn" id="btn-voice" title="Toggle Voice Guidance">🔇</button>
           <button class="icon-btn" id="btn-stop-nav" title="Stop Navigation">✕</button>
-        </div>
-
-        <!-- Live Voice Memory Banner -->
-        <div id="voice-memory-banner" class="voice-memory-banner hidden">
-          <div class="voice-memory-info">
-            <div class="nav-hud-label">VOICE MEMORY ACTIVE</div>
-            <div class="nav-hud-name" id="voice-memory-title">Memory #—</div>
-          </div>
-          <button class="icon-btn" id="btn-dismiss-memory" title="Dismiss">✕</button>
         </div>
 
         <!-- Map Top Controls -->
@@ -417,18 +407,15 @@
           <h3 class="section-title">Link Notes Medals</h3>
           <div id="medals-grid" class="medals-grid"></div>
 
-          <h3 class="section-title">Voice Memories &amp; Lore Spots</h3>
-          <div id="voice-memories-card" class="sync-card">
-            <div class="soon-note">
-              <strong>Not finished yet</strong>
-              Voice Memories don't play in Link Notes yet: the recordings aren't included, and the places below are only a sample, not the full list.
-              Your own voice notes do work. Add them in Map Notes.
+          <h3 class="section-title">Voice Memories</h3>
+          <div id="voice-memories-card" class="sync-card voice-summary-card">
+            <div class="voice-summary-row">
+              <div>
+                <div style="font-weight:700;color:var(--gold-bright);" id="data-voice-summary">0 / 240 heard</div>
+                <div class="muted" style="font-size:12px;">Track all 240 Switch 2 Edition Voice Memories with your own audio pack.</div>
+              </div>
+              <button class="btn-secondary small-btn" id="btn-open-voices" type="button">Open</button>
             </div>
-            <p class="muted" id="voice-memory-status">
-              Quick tracker for Switch 2 Edition Voice Memories across Sky, Surface, and Depths.
-              Live triggers from the in-game bridge highlight here when activated.
-            </p>
-            <div id="voice-memories-list" class="voice-grid"></div>
           </div>
 
           <h3 class="section-title">Category Breakdown</h3>
@@ -573,7 +560,162 @@ port=8766</pre>
           </div>
         </div>
       </section>
+      <!-- 6. VOICE MEMORIES TAB -->
+      <section id="view-voices" class="view scrollable">
+        <div class="page-pad">
+          <div class="sync-card voice-hero">
+            <div class="voice-hero-top">
+              <div>
+                <h2 style="margin:0;color:var(--gold-bright);">Voice Memories</h2>
+                <div class="muted" id="vm-progress-text" style="font-size:13px;">0 / 240 heard</div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button id="btn-vm-follow-closest" class="btn-primary small-btn" type="button">Follow Closest</button>
+              </div>
+            </div>
+            <div class="progress-track" style="margin-top:10px;">
+              <div class="progress-fill" id="vm-progress-bar" style="width:0%"></div>
+            </div>
+          </div>
+
+          <details id="vm-pack-details" class="sync-card vm-pack-card" open>
+            <summary class="vm-pack-summary">
+              <span>Voice Pack Setup</span>
+              <span id="vm-pack-status" class="muted" style="font-size:12px;">No clips on device</span>
+            </summary>
+            <div class="vm-pack-body">
+              <div class="vm-pack-actions">
+                <label class="btn-primary small-btn" style="cursor:pointer;display:inline-flex;align-items:center;">
+                  <input id="vm-import-input" type="file" accept=".zip,audio/*,.json,image/*" multiple hidden />
+                  Import .zip / Audio Files
+                </label>
+                <button id="btn-vm-remove-pack" class="btn-secondary small-btn" type="button">Remove Local Pack</button>
+              </div>
+              <div id="vm-upload-progress" class="hidden" style="margin-top:8px;">
+                <div class="progress-track"><div class="progress-fill" id="vm-upload-bar" style="width:0%"></div></div>
+                <div id="vm-upload-msg" class="muted" style="font-size:12px;margin-top:4px;"></div>
+              </div>
+
+              <div class="vm-url-box">
+                <label class="vm-field-label" for="vm-base-url">Custom Pack URL (optional)</label>
+                <input id="vm-base-url" type="url" placeholder="https://example.com/totk-voices/ or .zip / manifest.json" />
+                <details class="vm-pattern-details">
+                  <summary class="muted" style="font-size:12px;cursor:pointer;">Filename pattern (advanced)</summary>
+                  <input id="vm-pattern" type="text" placeholder="{id}.mp3" style="margin-top:6px;" />
+                  <div class="muted" style="font-size:11px;margin-top:4px;">Placeholders: <code>{id}</code>, <code>{speaker}</code>, <code>{num}</code>, <code>{num3}</code>, <code>{index1}</code>, <code>{index1_3}</code></div>
+                </details>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                  <button id="btn-vm-save-url" class="btn-secondary small-btn" type="button">Save URL</button>
+                  <button id="btn-vm-download" class="btn-primary small-btn" type="button">Download for Offline</button>
+                  <button id="btn-vm-cancel-dl" class="btn-secondary small-btn hidden" type="button">Cancel</button>
+                </div>
+                <div id="vm-dl-progress" class="hidden" style="margin-top:8px;">
+                  <div class="progress-track"><div class="progress-fill" id="vm-dl-bar" style="width:0%"></div></div>
+                  <div id="vm-dl-msg" class="muted" style="font-size:12px;margin-top:4px;"></div>
+                </div>
+              </div>
+
+              <div class="vm-toggles">
+                <label class="vm-toggle"><input id="vm-toggle-autoplay" type="checkbox" checked /> Auto-play when nearby</label>
+                <label class="vm-toggle"><input id="vm-toggle-replay" type="checkbox" /> Re-play heard memories</label>
+                <label class="vm-toggle"><input id="vm-toggle-tts-fallback" type="checkbox" checked /> Speak captions via on-device TTS (Beta, fallback)</label>
+                <label class="vm-toggle"><input id="vm-toggle-prefer-tts" type="checkbox" /> Always speak captions via TTS (Beta)</label>
+              </div>
+              <div class="vm-tts-lang-row">
+                <label class="vm-field-label" for="vm-tts-lang" style="margin:0;">TTS Language (Beta)</label>
+                <select id="vm-tts-lang" class="vm-tts-lang-select">
+                  <option value="">Auto (pack / device)</option>
+                  <option value="en">English (en)</option>
+                  <option value="es">Español (es)</option>
+                  <option value="fr">Français (fr)</option>
+                  <option value="de">Deutsch (de)</option>
+                  <option value="it">Italiano (it)</option>
+                  <option value="nl">Nederlands (nl)</option>
+                  <option value="pt-BR">Português (pt-BR)</option>
+                  <option value="ru">Русский (ru)</option>
+                  <option value="ja">日本語 (ja)</option>
+                  <option value="ko">한국어 (ko)</option>
+                  <option value="zh-CN">简体中文 (zh-CN)</option>
+                  <option value="zh-TW">繁體中文 (zh-TW)</option>
+                </select>
+              </div>
+              <div class="muted" style="font-size:11px;margin-top:4px;">Beta: reads imported captions as-written in the selected voice (does not translate text).</div>
+              <div id="vm-pack-msg" class="status-msg"></div>
+
+              <details class="vm-format-help">
+                <summary class="muted" style="font-size:12px;cursor:pointer;">How to format a pack</summary>
+                <div class="muted" style="font-size:12px;line-height:1.45;margin-top:6px;">
+                  Link Notes doesn't bundle recordings. Drop a <code>.zip</code> or audio files (<code>.mp3</code>, <code>.opus</code>, <code>.ogg</code>, <code>.m4a</code>, <code>.wav</code>, <code>.webm</code>) named:
+                  <ul style="margin:4px 0 0 18px;padding:0;">
+                    <li><code>rauru_001.mp3</code>, <code>zelda_042.opus</code>, <code>kohga_012.m4a</code></li>
+                    <li><code>rauru/001.mp3</code>, <code>zelda/042.mp3</code>, <code>kohga/012.mp3</code></li>
+                    <li><code>001.mp3</code>–<code>240.mp3</code> (1–35 Rauru, 36–185 Zelda, 186–240 Kohga)</li>
+                    <li>Optional <code>manifest.json</code> or <code>captions.json</code> for custom mapping &amp; captions.</li>
+                  </ul>
+                </div>
+              </details>
+            </div>
+          </details>
+
+          <div class="vm-filters">
+            <div class="vm-pills" role="group" aria-label="Filter by Speaker">
+              <button class="vm-pill active" data-vm-speaker="all" type="button">All (240)</button>
+              <button class="vm-pill" data-vm-speaker="Rauru" type="button">Rauru / Sky (35)</button>
+              <button class="vm-pill" data-vm-speaker="Zelda" type="button">Zelda / Surface (150)</button>
+              <button class="vm-pill" data-vm-speaker="Master Kohga" type="button">Kohga / Depths (55)</button>
+            </div>
+            <div class="vm-filter-row">
+              <input id="vm-search" type="search" placeholder="Search title or place..." autocomplete="off" />
+              <label class="vm-toggle" style="white-space:nowrap;"><input id="vm-unheard-only" type="checkbox" /> Unheard only</label>
+            </div>
+          </div>
+
+          <div id="voice-memories-list" class="vm-list"></div>
+        </div>
+      </section>
     </main>
+
+    <!-- Global Voice Memory Player Banner (visible across all tabs) -->
+    <div id="voice-memory-backdrop" class="vm-backdrop hidden" aria-hidden="true"></div>
+    <div id="voice-memory-banner" class="voice-memory-banner hidden" data-speaker="rauru" role="region" aria-label="Voice Memory Player">
+      <audio id="vm-audio" preload="none"></audio>
+      <div class="vm-player-top">
+        <div class="voice-memory-info">
+          <div class="vm-player-meta">
+            <span id="vm-player-speaker" class="vm-speaker-badge">Rauru</span>
+            <span id="vm-player-place" class="vm-player-place"></span>
+          </div>
+          <div class="nav-hud-name" id="voice-memory-title">Memory #—</div>
+        </div>
+        <div class="vm-player-head-actions">
+          <button class="icon-btn vm-head-btn" id="btn-vm-expand" title="Expand / Collapse Player" aria-label="Expand or collapse player">▾</button>
+          <button class="icon-btn vm-head-btn" id="btn-dismiss-memory" title="Close Player" aria-label="Close player">✕</button>
+        </div>
+      </div>
+      <div class="vm-waveform" id="vm-waveform" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div class="vm-player-main">
+        <div class="vm-portrait-frame">
+          <img id="vm-player-portrait" src="/icons/speaker_rauru.svg" alt="" />
+        </div>
+        <div class="vm-player-transport">
+          <div class="vm-player-controls">
+            <button class="vm-play-btn" id="btn-vm-play-pause" title="Play / Pause" aria-label="Play or pause">▶</button>
+            <button class="icon-btn vm-restart-btn" id="btn-vm-restart" title="Restart" aria-label="Restart">⏮</button>
+            <span id="vm-time" class="vm-time">0:00 / 0:00</span>
+          </div>
+          <input id="vm-seek" class="vm-seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Seek" />
+        </div>
+      </div>
+      <div id="vm-caption-wrap" class="vm-caption-wrap hidden">
+        <div id="vm-caption-text" class="vm-caption-text"></div>
+      </div>
+      <div id="vm-player-msg" class="vm-player-msg hidden"></div>
+    </div>
 
     <!-- First-Run Onboarding & Zero-Config Pairing Wizard -->
     <div id="onboarding-modal" class="photo-modal hidden" role="dialog" aria-modal="true">

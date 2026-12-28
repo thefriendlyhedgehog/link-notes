@@ -18,6 +18,8 @@
 #include "lists.hpp"
 #include "quests.hpp"
 #include "quests_bin.h"
+#include "voices.hpp"
+#include "voices_bin.h"
 
 class Model {
 public:
@@ -44,10 +46,20 @@ public:
     std::vector<uint16_t> koroksLeft;  // not found yet
     u64 korokFoundAt = 0;              // ms, 0 = none since the start
     bool haveKoroks = false;           // the bridge has told which were found
+    voices::Table voiceTable;
+    voices::State voiceState;
+    voices::Guide voiceGuide;
+    std::vector<uint16_t> voicesLeft;  // unheard voice memories
+    int voiceHeard = -1;
+    u64 voiceHeardAt = 0;              // ms
+    bool haveVoices = false;
     lists::Match lists;                // whether the bridge has the same lists
     void (*onChoice)(const LnChoicePacket &) = nullptr; // the bridge told which choices it has
+    void (*onVoices)(const LnVoicePacket &, int) = nullptr; // bridge sent voices packet (fresh index or -1)
 
     void init() {
+        haveVoices = voiceTable.load(voices_bin, voices_bin_size);
+        voicesLeft = voiceState.left(voiceTable);
         haveTable = table.load(chests_bin, chests_bin_size) && questTable.load(quests_bin, quests_bin_size) &&
                     korokTable.load(koroks_bin, koroks_bin_size);
         lists.init(table.id, questTable.id, korokTable.id);
@@ -89,7 +101,7 @@ public:
     // Called every frame; the state file is only looked at every 2 seconds.
     void poll() {
         const u64 now = armTicksToNs(armGetSystemTick()) / 1000000ULL;
-        static union { LnPosPacket p; LnLivePacket l; LnQuestPacket q; LnKorokPacket k; LnChoicePacket c; } in;
+        static union { LnPosPacket p; LnLivePacket l; LnQuestPacket q; LnKorokPacket k; LnChoicePacket c; LnVoicePacket v; } in;
         const LnPosPacket &p = in.p;
         for (int i = 0; m_fd >= 0 && i < 64; i++) {
             sockaddr_in from{};
@@ -101,6 +113,22 @@ public:
                 m_bridge = from;
                 m_cookie = in.c.cookie;
                 if (onChoice) onChoice(in.c);
+                continue;
+            }
+            if (ln_voice_ok(&in.v, n)) {
+                m_bridge = from;
+                m_cookie = in.v.cookie;
+                int fresh = -1;
+                if (voiceState.take(in.v, fresh)) {
+                    voicesLeft = voiceState.left(voiceTable);
+                    if (fresh >= 0) {
+                        voiceHeard = fresh;
+                        voiceHeardAt = now;
+                    }
+                    if (onVoices) onVoices(in.v, fresh);
+                } else if (in.v.rev < voiceState.rev) {
+                    sendVoices();
+                }
                 continue;
             }
             if (n == sizeof(in.l) && haveState && in.l.magic == LN_LIVE_MAGIC) takeLive(in.l, now);
@@ -130,10 +158,19 @@ public:
         sendto(m_fd, &p, size, 0, reinterpret_cast<const sockaddr *>(&m_bridge), sizeof(m_bridge));
     }
 
+    // Gives the bridge the newest voice heard bits, once it was heard.
+    void sendVoices() {
+        if (m_fd < 0 || !m_cookie) return;
+        LnVoicePacket p;
+        voiceState.pack(p, m_cookie);
+        sendto(m_fd, &p, sizeof(p), 0, reinterpret_cast<const sockaddr *>(&m_bridge), sizeof(m_bridge));
+    }
+
     // Nothing was picked by hand any more.
     void unpin() {
         guide.unpin();
         korokGuide.unpin();
+        voiceGuide.unpin();
     }
 
     bool havePos() const { return m_lastPos || (haveState && state.head.has_pos); }

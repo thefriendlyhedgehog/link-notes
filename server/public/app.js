@@ -9,8 +9,8 @@
   ]);
   const BOSS_CATS = new Set(["hinox", "talus", "molduga", "flux_construct", "frox", "gleeok"]);
   const CAVE_CATS = new Set(["cave", "well", "bubbul", "chasm"]);
-  const SKY_CATS = new Set(["outfit_chest", "treasure_chest", "shrine", "hidden_korok", "sages_will", "old_map", "flux_construct", "gleeok", "location"]);
-  const DEPTHS_CATS = new Set(["outfit_chest", "treasure_chest", "lightroot", "yiga_schematic", "schema_stone", "frox", "hinox", "talus", "flux_construct", "gleeok", "location"]);
+  const SKY_CATS = new Set(["outfit_chest", "treasure_chest", "shrine", "hidden_korok", "sages_will", "old_map", "flux_construct", "gleeok", "location", "voice_memory"]);
+  const DEPTHS_CATS = new Set(["outfit_chest", "treasure_chest", "lightroot", "yiga_schematic", "schema_stone", "frox", "hinox", "talus", "flux_construct", "gleeok", "location", "voice_memory"]);
 
   const CAT_META = {
     shrine:         { label: "Shrines",         color: "#4ce3c6", icon: "shrine.svg",         radius: 6 },
@@ -38,6 +38,7 @@
     gleeok:         { label: "Gleeok",          color: "#ff595e", icon: "gleeok.svg",         radius: 6 },
     outfit_chest:   { label: "Outfit Chests",   color: "#f78fb3", icon: "armor_chest.svg",    radius: 6 },
     treasure_chest: { label: "Treasure Chests", color: "#ffb347", icon: "treasure_chest.svg", radius: 5 },
+    voice_memory:   { label: "Voice Memories",  color: "#f2d58b", icon: "voice_memory.svg",   radius: 6 },
   };
   // Filled only by the optional mod overlay (/api/mods); hidden while no mod is switched on.
   const MOD_CATS = ["outfit_chest", "treasure_chest"];
@@ -52,25 +53,15 @@
       localStorage.setItem("zeldaNotesModCats", "1");
       if (saved) localStorage.setItem("zeldaNotesCats", JSON.stringify([...cats]));
     }
+    if (!localStorage.getItem("zeldaNotesVoiceCats")) {
+      cats.add("voice_memory");
+      localStorage.setItem("zeldaNotesVoiceCats", "1");
+      if (saved) localStorage.setItem("zeldaNotesCats", JSON.stringify([...cats]));
+    }
     return cats;
   }
 
-  const VOICE_MEMORY_SAMPLE = [
-    { id: "vm_sky_01", name: "Room of Awakening", layer: "sky", x: 395, z: 1624 },
-    { id: "vm_sky_02", name: "Temple of Time Roof", layer: "sky", x: 453, z: 800 },
-    { id: "vm_surf_01", name: "Lookout Landing", layer: "surface", x: -299, z: -143 },
-    { id: "vm_surf_02", name: "Hyrule Castle Sanctum", layer: "surface", x: -253, z: -1061 },
-    { id: "vm_surf_03", name: "Kakariko Ring Ruins", layer: "surface", x: 1840, z: 990 },
-    { id: "vm_surf_04", name: "Zora's Domain", layer: "surface", x: 3300, z: -497 },
-    { id: "vm_surf_05", name: "Goron City", layer: "surface", x: 1657, z: -2440 },
-    { id: "vm_surf_06", name: "Rito Village", layer: "surface", x: -3571, z: -1803 },
-    { id: "vm_surf_07", name: "Gerudo Town", layer: "surface", x: -3859, z: 2941 },
-    { id: "vm_dep_01", name: "Great Abandoned Central Mine", layer: "depths", x: -731, z: 1861 },
-    { id: "vm_dep_02", name: "Spirit Temple", layer: "depths", x: 1368, z: 3330 },
-    { id: "vm_dep_03", name: "Construct Factory", layer: "depths", x: 869, z: 2174 },
-  ];
-
-  const NEAR_TITLES = ["What's Closest", "Closest Outfits", "Closest Weapons & Shields", "Closest Old Maps", "Closest Sage's Wills", "Closest Other Chests", "Closest Chests", "Closest Koroks", "Closest Addison Signs"];
+  const NEAR_TITLES = ["What's Closest", "Closest Outfits", "Closest Weapons & Shields", "Closest Old Maps", "Closest Sage's Wills", "Closest Other Chests", "Closest Chests", "Closest Koroks", "Closest Addison Signs", "Closest Voice Memories"];
 
   const state = {
     items: [],
@@ -90,6 +81,25 @@
     discSet: new Set(),
     overrides: JSON.parse(localStorage.getItem("zeldaNotesOverrides") || "{}"),
     heardVoices: new Set(JSON.parse(localStorage.getItem("zeldaNotesVoices") || "[]")),
+    voices: [],
+    voiceById: new Map(),
+    voiceHeardSet: new Set(),
+    voiceLocal: {},
+    voiceCaptions: {},
+    voicePortraits: new Set(),
+    voicePackVersion: 0,
+    voiceTtsFallback: localStorage.getItem("vmTtsFallback") !== "0",
+    voicePreferTts: localStorage.getItem("vmPreferTts") === "1",
+    voiceTtsLang: localStorage.getItem("vmTtsLang") || "",
+    voiceRev: 0,
+    voiceConfig: { base_url: "", pattern: "{id}.mp3", auto_play: true, replay_heard: false, name: "", lang: "" },
+    voiceFilterSpeaker: "all",
+    voiceFilterUnheard: false,
+    voiceSearch: "",
+    voiceInside: new Set(),
+    voicePlayingId: null,
+    voiceAudioPlaying: false,
+    voiceDlTimer: null,
     layer: localStorage.getItem("zeldaNotesLayer") || "surface",
     hideDone: localStorage.getItem("zeldaNotesHideDone") === "1",
     spoilerFree: localStorage.getItem("zeldaNotesSpoilerFree") === "1",
@@ -141,6 +151,7 @@
   const $ = (id) => document.getElementById(id);
 
   function isDone(item) {
+    if (item.cat === "voice_memory") return state.voiceHeardSet.has(item.id);
     if (Object.prototype.hasOwnProperty.call(state.overrides, item.id)) {
       return Boolean(state.overrides[item.id]);
     }
@@ -416,9 +427,10 @@
   const NEAR_KINDS = {
     quests: "Quests", koroks: "Koroks", outfits: "Outfits", weapons: "Weapons & Shields",
     old_map: "Old Maps", sages_will: "Sage's Wills", other: "Other Chests",
-    addison_sign: "Addison Signs",
+    addison_sign: "Addison Signs", voice_memory: "Voice Memories",
   };
   function nearKind(item) {
+    if (item.cat === "voice_memory") return "voice_memory";
     if (item.cat === "outfit_chest") return "outfits";
     if (item.cat === "treasure_chest") return item.internal?.startsWith("Weapon_") ? "weapons" : "other";
     if (item.cat === "hidden_korok" || item.cat === "carry_korok") return "koroks";
@@ -426,10 +438,10 @@
   }
   const nearOn = (kind) => !state.nearOff.has(kind);
   // `only` of a goal, as in the overlay: 0 what is switched on, 1-5 one kind of chest, 6 all chests, 7 koroks,
-  // 8 Addison's signs.
+  // 8 Addison's signs, 9 voice memories.
   function nearWanted(only) {
     const all = Object.keys(NEAR_KINDS), chests = all.slice(2, 7);
-    return !only ? all.filter(nearOn) : only === 8 ? ["addison_sign"] : only === 7 ? ["koroks"] : only === 6 ? chests : [chests[only - 1]];
+    return !only ? all.filter(nearOn) : only === 9 ? ["voice_memory"] : only === 8 ? ["addison_sign"] : only === 7 ? ["koroks"] : only === 6 ? chests : [chests[only - 1]];
   }
 
   function setNear(kind, on) {
@@ -452,6 +464,7 @@
       return hex8(q?.flag || 0) + hex8(words.reduce((h, w) => Math.imul(h ^ w, 0x01000193), 0x811c9dc5));
     }
     const it = state.itemsById.get(spot.chest || spot.id) || spot;
+    if (it.cat === "voice_memory") return "564f4943" + hex8(it.voiceIndex);
     return it.guid ? BigInt(it.guid).toString(16).padStart(16, "0") : "4b4f524b" + hex8(it.hash || 0);
   }
   const isSkipped = (spot) => state.skips.has(skipKey(spot));
@@ -744,7 +757,21 @@
     // Base-game items that a mod in this save put somewhere else.
     const moved = new Map(state.moved.filter((m) => modDetected(m.mod)).map((m) => [m.id, m]));
     const stock = moved.size ? state.stockItems.map((it) => (moved.has(it.id) ? { ...it, ...moved.get(it.id), mod: undefined } : it)) : state.stockItems;
-    state.items = [...stock, ...state.modItems.filter((it) => on.has(it.mod))];
+    const voiceItems = state.voices.map((v) => ({
+      id: v.id,
+      cat: "voice_memory",
+      name: v.name,
+      region: `${v.speaker} #${String(v.num).padStart(3, "0")} • ${v.place}`,
+      x: v.x,
+      y: v.y,
+      z: v.z,
+      layer: v.layer,
+      voiceIndex: v.index,
+      speaker: v.speaker,
+      place: v.place,
+      num: v.num,
+    }));
+    state.items = [...stock, ...state.modItems.filter((it) => on.has(it.mod)), ...voiceItems];
     state.itemsById = new Map(state.items.map((x) => [x.id, x]));
     if (state.selectedItem && !state.itemsById.has(state.selectedItem.id)) closeDetail();
     buildFilterDrawer();
@@ -804,7 +831,7 @@
   }
 
   function speakGuidance(text, force = false) {
-    if (!state.voiceOn) return;
+    if (!state.voiceOn || state.voiceAudioPlaying) return;
     const now = Date.now();
     if (!force && now - state.lastSpokenAt < 5000) return;
     state.lastSpokenAt = now;
@@ -1524,15 +1551,23 @@
     $("detail-coords").textContent =
       `${item.layer.toUpperCase()} • X: ${item.x.toFixed(0)}, Y: ${item.y.toFixed(0)}, Z: ${item.z.toFixed(0)}` +
       (item.region ? ` • ${item.region}` : "");
-    const extra = modChestText(item);
+    const isVm = item.cat === "voice_memory";
+    const extra = isVm ? `${item.speaker} #${String(item.num).padStart(3, "0")} — ${item.place}` : modChestText(item);
     $("detail-body").textContent = extra;
     $("detail-body").classList.toggle("hidden", !extra);
+    if (isVm) {
+      const vm = state.voiceById.get(item.id);
+      if (vm && resolveVoiceUrl(vm)) {
+        const pb = smallButton("▶ Play Memory", () => playVoiceMemory(vm, false));
+        $("detail-voice").replaceChildren(pb);
+      }
+    }
     $("btn-detail-toggle").classList.remove("hidden");
     $("btn-detail-delete").classList.add("hidden");
     $("btn-detail-note").classList.add("hidden");
     $("btn-detail-navigate").textContent = "Navigate Here";
     $("btn-detail-way").classList.toggle("hidden", !wayIn(item));
-    $("btn-detail-toggle").textContent = isDone(item) ? "Mark Incomplete" : "Mark Complete";
+    $("btn-detail-toggle").textContent = isVm ? (isDone(item) ? "Mark Unheard" : "Mark Heard") : (isDone(item) ? "Mark Incomplete" : "Mark Complete");
     $("detail-sheet").classList.remove("hidden");
     renderMapMarkers();
   }
@@ -1684,6 +1719,7 @@
     const prevLayer = state.player.layer;
     state.player = { ...state.player, ...pos, active: true };
     if (state.goal) updateGoal();
+    checkVoiceProximity();
     if (state.followLink && map) {
       if (state.player.layer !== prevLayer && state.player.layer !== state.layer) {
         setLayer(state.player.layer);
@@ -1836,6 +1872,585 @@
     $("active-filter-badge").textContent = n === total ? "All" : `${n}/${total}`;
   }
 
+  function formatClock(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return "0:00";
+    const s = Math.floor(sec);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  function formatVoicePattern(pattern, v) {
+    const sp = v.speaker === "Zelda" ? "zelda" : v.speaker === "Master Kohga" ? "kohga" : "rauru";
+    const num = String(v.num);
+    const num3 = num.padStart(3, "0");
+    const idx1 = String(v.index + 1);
+    const idx1_3 = idx1.padStart(3, "0");
+    return (pattern || "{id}.mp3")
+      .replace(/\{id\}/g, v.id)
+      .replace(/\{speaker\}/g, sp)
+      .replace(/\{num3\}/g, num3)
+      .replace(/\{num\}/g, num)
+      .replace(/\{index1_3\}/g, idx1_3)
+      .replace(/\{index1\}/g, idx1);
+  }
+
+  function resolveVoiceUrl(vm) {
+    if (!vm) return null;
+    if (state.voiceLocal && state.voiceLocal[vm.id]) {
+      return `/api/voices/audio/${encodeURIComponent(vm.id)}`;
+    }
+    const base = (state.voiceConfig?.base_url || "").trim();
+    if (!base) return null;
+    const low = base.split("?", 1)[0].toLowerCase();
+    if (low.endsWith(".zip") || low.endsWith(".json")) return null;
+    const rel = formatVoicePattern(state.voiceConfig.pattern || "{id}.mp3", vm);
+    return base.replace(/\/+$/, "") + "/" + rel.replace(/^\/+/, "");
+  }
+
+  function stopTtsNow() {
+    if (window.AndroidBridge && typeof window.AndroidBridge.stopSpeaking === "function") {
+      try { window.AndroidBridge.stopSpeaking(); } catch (_) {}
+    }
+    if ("speechSynthesis" in window) {
+      try { window.speechSynthesis.cancel(); } catch (_) {}
+    }
+  }
+
+  let vmCaptionWords = [];
+  let vmCaptionTimer = null;
+  let vmCaptionUserScrollUntil = 0;
+
+  let vmTtsMode = false;
+  let vmTtsPlaying = false;
+  let vmTtsText = "";
+  let vmTtsOffset = 0;
+  let vmTtsCurrentChar = 0;
+  let vmTtsUttSeq = 0;
+  let vmTtsBoundarySeen = false;
+  let vmTtsFallbackTimer = null;
+
+  const VM_TTS_PROFILES = {
+    zelda: { pitch: 1.14, rate: 0.96 },
+    rauru: { pitch: 0.82, rate: 0.92 },
+    kohga: { pitch: 1.04, rate: 1.08 },
+  };
+
+  function syncVoiceBackdrop() {
+    const banner = $("voice-memory-banner");
+    const backdrop = $("voice-memory-backdrop");
+    if (!banner || !backdrop) return;
+    const show = !banner.classList.contains("hidden") && !banner.classList.contains("compact");
+    backdrop.classList.toggle("hidden", !show);
+  }
+
+  function setVoiceCompact(compact) {
+    const banner = $("voice-memory-banner");
+    if (!banner) return;
+    banner.classList.toggle("compact", Boolean(compact));
+    const btn = $("btn-vm-expand");
+    if (btn) btn.textContent = compact ? "▴" : "▾";
+    syncVoiceBackdrop();
+  }
+
+  function speakerKey(speaker) {
+    if (speaker === "Zelda") return "zelda";
+    if (speaker === "Master Kohga") return "kohga";
+    return "rauru";
+  }
+
+  function speakerPortraitUrl(speaker) {
+    const k = speakerKey(speaker);
+    if (state.voicePortraits && state.voicePortraits.has(k)) {
+      return `/api/voices/portrait/${k}?v=${state.voicePackVersion || 0}`;
+    }
+    return `/icons/speaker_${k}.svg`;
+  }
+
+  function applyPortraitWithFallback(imgEl, speaker) {
+    if (!imgEl) return;
+    const k = speakerKey(speaker);
+    const fallback = `/icons/speaker_${k}.svg`;
+    imgEl.onerror = () => {
+      imgEl.onerror = null;
+      imgEl.src = fallback;
+    };
+    imgEl.src = speakerPortraitUrl(speaker);
+  }
+
+  function renderFollowAlongCaption(text) {
+    const capWrap = $("vm-caption-wrap");
+    const capText = $("vm-caption-text");
+    vmCaptionWords = [];
+    if (!capWrap || !capText) return;
+    capText.innerHTML = "";
+    const trimmed = (text || "").trim();
+    vmTtsText = trimmed;
+    if (!trimmed) {
+      capWrap.classList.add("hidden");
+      return;
+    }
+    capWrap.classList.remove("hidden");
+    const matches = [];
+    const wordRe = /\S+/g;
+    let m;
+    while ((m = wordRe.exec(trimmed)) !== null) {
+      matches.push({ word: m[0], c0: m.index, c1: m.index + m[0].length });
+    }
+    const weights = matches.map((item) => {
+      const w = item.word;
+      let wt = Math.max(1.5, w.replace(/[^a-zA-Z0-9]/g, "").length);
+      if (/[.!?]["'”’)]?$/.test(w)) wt += 6;
+      else if (/[,;:]["'”’)]?$/.test(w)) wt += 3;
+      else if (/—|\.\.\./.test(w)) wt += 4;
+      return wt;
+    });
+    const total = weights.reduce((a, b) => a + b, 0) || 1;
+    let acc = 0;
+    const frag = document.createDocumentFragment();
+    matches.forEach((item, idx) => {
+      const t0 = acc / total;
+      acc += weights[idx];
+      const t1 = acc / total;
+      const span = document.createElement("span");
+      span.className = "vm-word";
+      span.textContent = item.word;
+      span.addEventListener("click", () => {
+        if (vmTtsMode) {
+          const curVm = state.voicePlayingId ? state.voiceById.get(state.voicePlayingId) : null;
+          if (curVm) startCaptionTts(curVm, item.c0);
+          return;
+        }
+        const audio = $("vm-audio");
+        if (audio && audio.duration > 0) {
+          audio.currentTime = t0 * audio.duration;
+          updateCaptionHighlight(audio.currentTime, audio.duration, true);
+        }
+      });
+      frag.appendChild(span);
+      if (idx < matches.length - 1) frag.appendChild(document.createTextNode(" "));
+      vmCaptionWords.push({ el: span, t0, t1, c0: item.c0, c1: item.c1, state: 0 });
+    });
+    capText.appendChild(frag);
+    capText.scrollTop = 0;
+  }
+
+  function scrollCurrentCaptionWord(curItem, forceScroll) {
+    if (!curItem || (!forceScroll && Date.now() <= vmCaptionUserScrollUntil)) return;
+    const container = $("vm-caption-text");
+    if (container && container.scrollHeight > container.clientHeight + 4) {
+      const elTop = curItem.el.offsetTop - container.offsetTop;
+      const targetTop = elTop - container.clientHeight * 0.38;
+      if (Math.abs(container.scrollTop - targetTop) > 18) {
+        container.scrollTop = Math.max(0, targetTop);
+      }
+    }
+  }
+
+  function updateCaptionHighlight(currentTime, duration, forceScroll = false) {
+    if (!vmCaptionWords.length || !(duration > 0)) return;
+    const frac = Math.max(0, Math.min(1, currentTime / duration));
+    let curItem = null;
+    for (let i = 0; i < vmCaptionWords.length; i++) {
+      const item = vmCaptionWords[i];
+      let nextState = 0; // 0=dim, 1=spoken, 2=current
+      if (frac >= item.t1) nextState = 1;
+      else if (frac >= item.t0) {
+        nextState = 2;
+        curItem = item;
+      }
+      if (item.state !== nextState) {
+        item.state = nextState;
+        item.el.classList.toggle("spoken", nextState === 1);
+        item.el.classList.toggle("current", nextState === 2);
+      }
+    }
+    scrollCurrentCaptionWord(curItem, forceScroll);
+  }
+
+  function updateCaptionHighlightByChar(charIndex, forceScroll = false) {
+    if (!vmCaptionWords.length) return;
+    const totalLen = vmTtsText.length || 1;
+    const ch = Math.max(0, Math.min(totalLen, charIndex));
+    let curItem = null;
+    for (let i = 0; i < vmCaptionWords.length; i++) {
+      const item = vmCaptionWords[i];
+      let nextState = 0;
+      if (ch >= item.c1) nextState = 1;
+      else if (ch >= item.c0) {
+        nextState = 2;
+        curItem = item;
+      }
+      if (item.state !== nextState) {
+        item.state = nextState;
+        item.el.classList.toggle("spoken", nextState === 1);
+        item.el.classList.toggle("current", nextState === 2);
+      }
+    }
+    if (!curItem && ch < totalLen) {
+      for (let i = 0; i < vmCaptionWords.length; i++) {
+        if (vmCaptionWords[i].c0 >= ch) {
+          curItem = vmCaptionWords[i];
+          curItem.state = 2;
+          curItem.el.classList.add("current");
+          break;
+        }
+      }
+    }
+    if ($("vm-seek")) $("vm-seek").value = String(Math.round((ch / totalLen) * 1000) / 10);
+    scrollCurrentCaptionWord(curItem, forceScroll);
+  }
+
+  function clearTtsFallbackTimer() {
+    if (vmTtsFallbackTimer) {
+      clearInterval(vmTtsFallbackTimer);
+      vmTtsFallbackTimer = null;
+    }
+  }
+
+  function finishCaptionTts(completed = false) {
+    clearTtsFallbackTimer();
+    vmTtsPlaying = false;
+    state.voiceAudioPlaying = false;
+    const banner = $("voice-memory-banner");
+    if (banner) banner.classList.remove("playing");
+    if ($("btn-vm-play-pause")) $("btn-vm-play-pause").textContent = "▶";
+    if (completed) {
+      vmTtsCurrentChar = 0;
+      for (const item of vmCaptionWords) {
+        item.state = 1;
+        item.el.classList.add("spoken");
+        item.el.classList.remove("current");
+      }
+      if ($("vm-seek")) $("vm-seek").value = "100";
+    }
+    renderVoiceMemories();
+  }
+
+  function stopCaptionTts(keepOffset = false) {
+    vmTtsUttSeq += 1;
+    clearTtsFallbackTimer();
+    stopTtsNow();
+    if (!keepOffset) vmTtsCurrentChar = 0;
+    if (vmTtsPlaying || (vmTtsMode && state.voiceAudioPlaying)) {
+      vmTtsPlaying = false;
+      state.voiceAudioPlaying = false;
+      const banner = $("voice-memory-banner");
+      if (banner) banner.classList.remove("playing");
+      if ($("btn-vm-play-pause")) $("btn-vm-play-pause").textContent = "▶";
+    }
+  }
+
+  function startCaptionTts(vm, startChar = 0) {
+    const audio = $("vm-audio");
+    const banner = $("voice-memory-banner");
+    const msgEl = $("vm-player-msg");
+    if (!vm || !banner) return;
+    const fullText = (state.voiceCaptions[vm.id] || "").trim();
+    if (!fullText) return;
+
+    if (audio) {
+      audio.pause();
+      audio.removeAttribute("src");
+      delete audio.dataset.vmId;
+    }
+    stopCaptionTimer();
+    clearTtsFallbackTimer();
+
+    let offset = Math.max(0, Math.min(fullText.length, startChar || 0));
+    if (offset >= fullText.length - 1) offset = 0;
+    const sub = fullText.slice(offset);
+    if (!sub.trim()) return;
+
+    const seq = ++vmTtsUttSeq;
+    const spKey = speakerKey(vm.speaker);
+    const prof = VM_TTS_PROFILES[spKey] || { pitch: 1.0, rate: 0.96 };
+    const lang = (state.voiceTtsLang || state.voiceConfig?.lang || navigator.language || "en").trim();
+
+    vmTtsMode = true;
+    vmTtsPlaying = true;
+    vmTtsText = fullText;
+    vmTtsOffset = offset;
+    vmTtsCurrentChar = offset;
+    vmTtsBoundarySeen = false;
+    state.voiceAudioPlaying = true;
+
+    if (msgEl) msgEl.classList.add("hidden");
+    banner.classList.add("playing");
+    if ($("btn-vm-play-pause")) $("btn-vm-play-pause").textContent = "⏸";
+    if ($("vm-time")) $("vm-time").textContent = `TTS • ${lang.toUpperCase()}`;
+    updateCaptionHighlightByChar(offset, true);
+
+    if (window.AndroidBridge && typeof window.AndroidBridge.speakCaption === "function") {
+      try {
+        window.AndroidBridge.speakCaption(sub, lang, prof.pitch, prof.rate, String(seq));
+      } catch (_) {
+        finishCaptionTts(false);
+        return;
+      }
+      renderVoiceMemories();
+      return;
+    }
+
+    if ("speechSynthesis" in window) {
+      try { window.speechSynthesis.cancel(); } catch (_) {}
+      const utt = new SpeechSynthesisUtterance(sub);
+      utt.lang = lang;
+      utt.pitch = prof.pitch;
+      utt.rate = prof.rate;
+      const startedAt = Date.now();
+      const estCharsPerSec = 14.5 * prof.rate;
+      utt.onboundary = (ev) => {
+        if (seq !== vmTtsUttSeq) return;
+        vmTtsBoundarySeen = true;
+        clearTtsFallbackTimer();
+        if (typeof ev.charIndex === "number") {
+          vmTtsCurrentChar = offset + ev.charIndex;
+          updateCaptionHighlightByChar(vmTtsCurrentChar);
+        }
+      };
+      utt.onend = () => {
+        if (seq !== vmTtsUttSeq) return;
+        finishCaptionTts(true);
+      };
+      utt.onerror = () => {
+        if (seq !== vmTtsUttSeq) return;
+        finishCaptionTts(false);
+      };
+      window.speechSynthesis.speak(utt);
+      // Soft fallback timer only if Web speechSynthesis never emits onboundary
+      vmTtsFallbackTimer = setInterval(() => {
+        if (seq !== vmTtsUttSeq || !vmTtsPlaying || vmTtsBoundarySeen) {
+          clearTtsFallbackTimer();
+          return;
+        }
+        const elapsed = (Date.now() - startedAt) / 1000;
+        if (elapsed > 0.9) {
+          vmTtsCurrentChar = Math.min(fullText.length, offset + Math.round(elapsed * estCharsPerSec));
+          updateCaptionHighlightByChar(vmTtsCurrentChar);
+        }
+      }, 150);
+      renderVoiceMemories();
+      return;
+    }
+
+    finishCaptionTts(false);
+    if (msgEl) {
+      msgEl.textContent = "On-device TTS is unavailable on this browser.";
+      msgEl.classList.remove("hidden");
+    }
+  }
+
+  window.__onAndroidTtsEvent = (type, uttId, start) => {
+    if (uttId !== `vm_cap_${vmTtsUttSeq}`) return;
+    if (type === "range") {
+      const startPos = Number(start || 0);
+      vmTtsBoundarySeen = true;
+      vmTtsCurrentChar = vmTtsOffset + startPos;
+      updateCaptionHighlightByChar(vmTtsCurrentChar);
+    } else if (type === "end") {
+      finishCaptionTts(true);
+    } else if (type === "stop" || type === "error") {
+      if (vmTtsPlaying) finishCaptionTts(false);
+    }
+  };
+
+  function stopCaptionTimer() {
+    if (vmCaptionTimer) {
+      clearInterval(vmCaptionTimer);
+      vmCaptionTimer = null;
+    }
+  }
+
+  function startCaptionTimer() {
+    stopCaptionTimer();
+    vmCaptionTimer = setInterval(() => {
+      const audio = $("vm-audio");
+      if (!audio || audio.paused) {
+        stopCaptionTimer();
+        return;
+      }
+      updateCaptionHighlight(audio.currentTime, audio.duration || 0);
+    }, 120);
+  }
+
+  function playVoiceMemory(vm, isAuto = false) {
+    if (!vm) return;
+    const banner = $("voice-memory-banner");
+    const audio = $("vm-audio");
+    const msgEl = $("vm-player-msg");
+    if (!banner || !audio) return;
+
+    stopCaptionTts(false);
+    state.voicePlayingId = vm.id;
+    banner.dataset.speaker = speakerKey(vm.speaker);
+    $("vm-player-speaker").textContent = `${vm.speaker} #${String(vm.num).padStart(3, "0")}`;
+    $("vm-player-place").textContent = vm.place || vm.layer;
+    $("voice-memory-title").textContent = vm.name;
+    applyPortraitWithFallback($("vm-player-portrait"), vm.speaker);
+    const cap = (state.voiceCaptions[vm.id] || "").trim();
+    renderFollowAlongCaption(cap);
+
+    const src = resolveVoiceUrl(vm);
+    banner.classList.remove("hidden");
+    syncVoiceBackdrop();
+
+    if (!state.voicePreferTts && src) {
+      vmTtsMode = false;
+      if (msgEl) msgEl.classList.add("hidden");
+      stopTtsNow();
+      if (audio.dataset.vmId !== vm.id || audio.src !== new URL(src, location.href).href) {
+        audio.src = src;
+        audio.dataset.vmId = vm.id;
+        $("vm-seek").value = "0";
+        $("vm-time").textContent = "0:00 / 0:00";
+      } else {
+        audio.currentTime = 0;
+      }
+      const p = audio.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {
+          state.voiceAudioPlaying = false;
+          banner.classList.remove("playing");
+          stopCaptionTimer();
+          $("btn-vm-play-pause").textContent = "▶";
+          if (isAuto && msgEl) {
+            msgEl.textContent = "Tap ▶ to play this memory.";
+            msgEl.classList.remove("hidden");
+          }
+        });
+      }
+      renderVoiceMemories();
+      return;
+    }
+
+    if (cap && (state.voiceTtsFallback || state.voicePreferTts)) {
+      startCaptionTts(vm, 0);
+      return;
+    }
+
+    vmTtsMode = false;
+    audio.pause();
+    audio.removeAttribute("src");
+    state.voiceAudioPlaying = false;
+    banner.classList.remove("playing");
+    stopCaptionTimer();
+    $("btn-vm-play-pause").textContent = "▶";
+    if (msgEl) {
+      msgEl.textContent = "No audio clip or caption loaded — import a Voice Pack or captions.json in Voice Memories.";
+      msgEl.classList.remove("hidden");
+    }
+    renderVoiceMemories();
+  }
+
+  function closeVoicePlayer() {
+    const audio = $("vm-audio");
+    if (audio) {
+      audio.pause();
+    }
+    stopCaptionTimer();
+    stopCaptionTts(false);
+    vmTtsMode = false;
+    state.voiceAudioPlaying = false;
+    state.voicePlayingId = null;
+    const banner = $("voice-memory-banner");
+    if (banner) {
+      banner.classList.remove("playing");
+      banner.classList.add("hidden");
+    }
+    syncVoiceBackdrop();
+    renderVoiceMemories();
+  }
+
+  function applyVoicesPayload(data) {
+    if (!data || !Array.isArray(data.voices)) return;
+    state.voices = data.voices;
+    state.voiceById = new Map(data.voices.map((v) => [v.id, v]));
+    state.voiceHeardSet = new Set(data.heard || []);
+    state.voiceLocal = data.local || {};
+    state.voiceCaptions = data.captions || {};
+    state.voicePortraits = new Set(data.portraits || []);
+    state.voicePackVersion = (state.voicePackVersion || 0) + 1;
+    state.voiceRev = Number(data.rev || 0);
+    if (state.voicePlayingId) {
+      const curVm = state.voiceById.get(state.voicePlayingId);
+      if (curVm) {
+        applyPortraitWithFallback($("vm-player-portrait"), curVm.speaker);
+        renderFollowAlongCaption(state.voiceCaptions[curVm.id] || "");
+        const audio = $("vm-audio");
+        if (audio && audio.duration > 0) updateCaptionHighlight(audio.currentTime, audio.duration);
+      }
+    }
+    if (data.pack) {
+      state.voiceConfig = { ...state.voiceConfig, ...data.pack };
+      if ($("vm-base-url") && document.activeElement !== $("vm-base-url")) {
+        $("vm-base-url").value = state.voiceConfig.base_url || "";
+      }
+      if ($("vm-pattern") && document.activeElement !== $("vm-pattern")) {
+        $("vm-pattern").value = state.voiceConfig.pattern || "{id}.mp3";
+      }
+      if ($("vm-toggle-autoplay")) $("vm-toggle-autoplay").checked = Boolean(state.voiceConfig.auto_play);
+      if ($("vm-toggle-replay")) $("vm-toggle-replay").checked = Boolean(state.voiceConfig.replay_heard);
+    }
+    if (data.download?.running) startVoiceDlPolling();
+    updateVoicePackStatus(data.download);
+    rebuildItems();
+    renderVoiceMemories();
+    if (state.goal) updateGoal();
+    renderMapMarkers();
+  }
+
+  async function loadVoices() {
+    try {
+      const data = await getJson("/api/voices");
+      applyVoicesPayload(data);
+    } catch (_) {}
+  }
+
+  async function setVoiceHeard(id, heard) {
+    if (heard) state.voiceHeardSet.add(id);
+    else state.voiceHeardSet.delete(id);
+    renderVoiceMemories();
+    renderMapMarkers();
+    if (state.goal) updateGoal();
+    try {
+      const res = await fetch("/api/voices/heard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, heard }),
+      }).then((r) => (r.ok ? r.json() : null));
+      if (res) {
+        state.voiceRev = Number(res.rev || state.voiceRev);
+        state.voiceHeardSet = new Set(res.heard || []);
+        renderVoiceMemories();
+      }
+    } catch (_) {}
+  }
+
+  function checkVoiceProximity() {
+    if (!state.player.active || state.player.source === "save_pos" || !state.voices.length) return;
+    const layer = state.player.layer;
+    for (const vm of state.voices) {
+      if (vm.layer !== layer) {
+        state.voiceInside.delete(vm.id);
+        continue;
+      }
+      const d = distance2D(state.player, vm);
+      const dy = Math.abs((state.player.y || 0) - (vm.y || 0));
+      const inEnter = d <= 22 && dy <= 15;
+      const inStay = d <= 32 && dy <= 22;
+      if (state.voiceInside.has(vm.id)) {
+        if (!inStay) state.voiceInside.delete(vm.id);
+        continue;
+      }
+      if (!inEnter) continue;
+      state.voiceInside.add(vm.id);
+      const alreadyHeard = state.voiceHeardSet.has(vm.id);
+      if (!alreadyHeard || state.voiceConfig.replay_heard) {
+        if (!alreadyHeard) setVoiceHeard(vm.id, true);
+        if (state.voiceConfig.auto_play) playVoiceMemory(vm, true);
+      }
+    }
+  }
+
   function handleLiveMemory(live) {
     if (!live) return;
     const action = live.memory_action || null;
@@ -1843,78 +2458,223 @@
     const changed = action !== state.memoryAction || mid !== state.activeMemoryId;
     state.memoryAction = action;
     state.activeMemoryId = mid;
-
-    const banner = $("voice-memory-banner");
-    const titleEl = $("voice-memory-title");
-    const statusEl = $("voice-memory-status");
-
-    if (action === "play" && mid !== null) {
-      const key = `id_${mid}`;
-      if (!state.heardVoices.has(key)) {
-        state.heardVoices.add(key);
-        localStorage.setItem("zeldaNotesVoices", JSON.stringify([...state.heardVoices]));
-      }
-      if (changed) {
-        state.dismissedMemoryId = null;
-        speakGuidance(`Voice memory ${mid} triggered`, true);
-      }
-      if (titleEl) titleEl.textContent = `Voice Memory #${mid}`;
-      if (banner) banner.classList.toggle("hidden", state.dismissedMemoryId === mid);
-      if (statusEl) statusEl.textContent = `Live trigger active: Voice Memory #${mid} (from Switch 2 bridge).`;
-      if (changed) renderVoiceMemories();
-    } else {
-      if (banner) banner.classList.add("hidden");
-      if (changed) {
-        if (statusEl) {
-          statusEl.textContent =
-            "Quick tracker for Switch 2 Edition Voice Memories across Sky, Surface, and Depths. Live triggers from the in-game bridge highlight here when activated.";
-        }
-        renderVoiceMemories();
+    if (changed && action === "play" && mid !== null) {
+      const vm = state.voices.find((v) => v.index === mid);
+      if (vm) {
+        if (!state.voiceHeardSet.has(vm.id)) setVoiceHeard(vm.id, true);
+        playVoiceMemory(vm, true);
       }
     }
   }
 
+  function updateVoicePackStatus(dl) {
+    const localCount = Object.keys(state.voiceLocal || {}).length;
+    const stEl = $("vm-pack-status");
+    if (stEl) {
+      const bits = [];
+      if (localCount) bits.push(`${localCount} / ${state.voices.length || 240} clips on device`);
+      else bits.push("No clips on device");
+      if (state.voiceConfig?.base_url) bits.push("URL set");
+      stEl.textContent = bits.join(" • ");
+    }
+    const dlBox = $("vm-dl-progress");
+    const dlBar = $("vm-dl-bar");
+    const dlMsg = $("vm-dl-msg");
+    const cancelBtn = $("btn-vm-cancel-dl");
+    if (!dl || !dlBox) return;
+    if (dl.running) {
+      dlBox.classList.remove("hidden");
+      cancelBtn?.classList.remove("hidden");
+      if (dl.phase === "downloading_zip") {
+        const pct = dl.bytes_total ? Math.min(100, (dl.bytes_done / dl.bytes_total) * 100) : 0;
+        dlBar.style.width = `${pct.toFixed(1)}%`;
+        dlMsg.textContent = `Downloading archive: ${(dl.bytes_done / 1048576).toFixed(1)} MB` + (dl.bytes_total ? ` / ${(dl.bytes_total / 1048576).toFixed(1)} MB` : "");
+      } else if (dl.phase === "extracting") {
+        dlBar.style.width = "100%";
+        dlMsg.textContent = "Extracting audio pack...";
+      } else {
+        const pct = dl.total ? Math.min(100, (dl.done / dl.total) * 100) : 0;
+        dlBar.style.width = `${pct.toFixed(1)}%`;
+        dlMsg.textContent = `Downloading ${dl.done}/${dl.total} (${dl.downloaded} saved, ${dl.skipped} skipped, ${dl.failed} missing)`;
+      }
+    } else {
+      cancelBtn?.classList.add("hidden");
+      if (dl.phase === "done") {
+        dlBox.classList.remove("hidden");
+        dlBar.style.width = "100%";
+        dlMsg.textContent = `Done: ${dl.downloaded} saved, ${dl.skipped} skipped${dl.failed ? `, ${dl.failed} failed` : ""}.`;
+      } else if (dl.phase === "error") {
+        dlBox.classList.remove("hidden");
+        dlMsg.textContent = `Error: ${dl.error || "Download failed"}`;
+      } else if (dl.phase === "cancelled") {
+        dlBox.classList.remove("hidden");
+        dlMsg.textContent = "Download cancelled.";
+      } else {
+        dlBox.classList.add("hidden");
+      }
+    }
+  }
+
+  function startVoiceDlPolling() {
+    if (state.voiceDlTimer) return;
+    state.voiceDlTimer = setInterval(async () => {
+      try {
+        const st = await getJson("/api/voices/download-status");
+        updateVoicePackStatus(st);
+        if (!st.running) {
+          clearInterval(state.voiceDlTimer);
+          state.voiceDlTimer = null;
+          await loadVoices();
+        }
+      } catch (_) {}
+    }, 800);
+  }
+
+  function uploadOneVoiceFile(file, idx, total) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/voices/import");
+      xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && $("vm-upload-bar")) {
+          const pct = ((idx + ev.loaded / ev.total) / total) * 100;
+          $("vm-upload-bar").style.width = `${pct.toFixed(1)}%`;
+          $("vm-upload-msg").textContent = `Uploading ${file.name} (${Math.round((ev.loaded / ev.total) * 100)}%)...`;
+        }
+      };
+      xhr.onload = () => {
+        try {
+          const data = JSON.parse(xhr.responseText || "{}");
+          if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+          else reject(new Error(data.error || `HTTP ${xhr.status}`));
+        } catch (e) {
+          reject(new Error(`HTTP ${xhr.status}`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Upload failed"));
+      xhr.send(file);
+    });
+  }
+
+  async function importVoiceFiles(fileList) {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    const prog = $("vm-upload-progress");
+    const msg = $("vm-pack-msg");
+    prog?.classList.remove("hidden");
+    msg.className = "status-msg";
+    msg.textContent = "";
+    let imported = 0, caps = 0, ports = 0;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const res = await uploadOneVoiceFile(files[i], i, files.length);
+        imported += Number(res.imported || 0);
+        caps += Number(res.captions || 0);
+        ports += Number(res.portraits || 0);
+      }
+      $("vm-upload-bar").style.width = "100%";
+      const parts = [`${imported} clip${imported === 1 ? "" : "s"}`];
+      if (caps) parts.push(`${caps} caption${caps === 1 ? "" : "s"}`);
+      if (ports) parts.push(`${ports} portrait${ports === 1 ? "" : "s"}`);
+      $("vm-upload-msg").textContent = `Imported ${parts.join(", ")}.`;
+      await loadVoices();
+    } catch (err) {
+      msg.className = "status-msg err";
+      msg.textContent = `Import error: ${err.message}`;
+      prog?.classList.add("hidden");
+    }
+  }
+
   function renderVoiceMemories() {
+    const total = state.voices.length || 240;
+    const heardCount = state.voiceHeardSet.size;
+    const pct = total ? (heardCount / total) * 100 : 0;
+    if ($("vm-progress-text")) $("vm-progress-text").textContent = `${heardCount} / ${total} heard (${pct.toFixed(0)}%)`;
+    if ($("vm-progress-bar")) $("vm-progress-bar").style.width = `${pct.toFixed(1)}%`;
+    if ($("data-voice-summary")) $("data-voice-summary").textContent = `${heardCount} / ${total} heard`;
+
     const el = $("voice-memories-list");
     if (!el) return;
     el.innerHTML = "";
-    const dynamicIds = [...state.heardVoices]
-      .filter((k) => typeof k === "string" && k.startsWith("id_"))
-      .map((k) => ({ id: k, num: Number(k.slice(3)), name: `Memory #${k.slice(3)}`, layer: "live" }))
-      .sort((a, b) => a.num - b.num);
-    const list = [...dynamicIds, ...VOICE_MEMORY_SAMPLE];
+    const q = (state.voiceSearch || "").trim().toLowerCase();
+    const list = state.voices.filter((vm) => {
+      if (state.voiceFilterSpeaker !== "all" && vm.speaker !== state.voiceFilterSpeaker) return false;
+      if (state.voiceFilterUnheard && state.voiceHeardSet.has(vm.id)) return false;
+      if (q && !`${vm.name} ${vm.place} ${vm.speaker} ${vm.num}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (!list.length) {
+      el.innerHTML = '<div class="muted" style="padding:12px 4px;">No Voice Memories match this filter.</div>';
+      return;
+    }
+    const posReady = hasPosition();
     for (const vm of list) {
-      const heard = state.heardVoices.has(vm.id);
-      const isActive = state.memoryAction === "play" && state.activeMemoryId !== null && vm.id === `id_${state.activeMemoryId}`;
-      const chip = document.createElement("div");
-      chip.className = "voice-chip" + (heard ? " heard" : "") + (isActive ? " active" : "");
+      const heard = state.voiceHeardSet.has(vm.id);
+      const isActive = state.voicePlayingId === vm.id;
+      const src = resolveVoiceUrl(vm);
+      const hasLocal = Boolean(state.voiceLocal && state.voiceLocal[vm.id]);
+      const cap = (state.voiceCaptions[vm.id] || "").trim();
+      const canTts = Boolean(cap && (state.voiceTtsFallback || state.voicePreferTts));
+      const playable = Boolean((!state.voicePreferTts && src) || canTts);
+      const modeTag = state.voicePreferTts && canTts ? " • TTS" : hasLocal ? " • Offline" : src ? " • URL" : canTts ? " • TTS" : "";
+      const dist = posReady && vm.layer === state.player.layer ? `${Math.round(distance2D(state.player, vm))}m • ` : "";
 
-      const mainBtn = document.createElement("button");
-      mainBtn.style.cssText = "background:none;border:0;color:inherit;text-align:left;flex:1;padding:0;cursor:pointer;display:flex;flex-direction:column;gap:2px;";
-      mainBtn.innerHTML = `<span style="font-weight:600;">${vm.name}</span><span style="font-size:10px;opacity:0.75;">${isActive ? "▶ LIVE" : vm.layer.toUpperCase()}${vm.x !== undefined ? " • Tap to Navigate" : ""}</span>`;
-      mainBtn.addEventListener("click", () => {
-        if (vm.x !== undefined && vm.z !== undefined) {
+      const row = document.createElement("div");
+      row.className = "vm-row" + (heard ? " heard" : "") + (isActive ? " active" : "");
+
+      const avatar = document.createElement("img");
+      avatar.className = "vm-row-avatar";
+      avatar.alt = "";
+      applyPortraitWithFallback(avatar, vm.speaker);
+      row.appendChild(avatar);
+
+      const info = document.createElement("div");
+      info.className = "vm-row-info";
+      info.innerHTML = `<div class="vm-row-title">${escapeHtml(vm.name)}</div>
+        <div class="vm-row-meta">${escapeHtml(vm.speaker)} #${String(vm.num).padStart(3, "0")} • ${escapeHtml(vm.place)} • ${dist}${vm.layer.toUpperCase()}${modeTag}</div>`;
+
+      const actions = document.createElement("div");
+      actions.className = "vm-row-actions";
+
+      const playBtn = document.createElement("button");
+      playBtn.className = "icon-btn";
+      playBtn.style.cssText = "width:30px;height:30px;font-size:12px;";
+      playBtn.title = playable ? "Play Voice Memory" : "No audio or caption loaded";
+      playBtn.disabled = !playable;
+      playBtn.style.opacity = playable ? "1" : "0.35";
+      playBtn.textContent = isActive && state.voiceAudioPlaying ? "⏸" : "▶";
+      playBtn.addEventListener("click", () => {
+        if (isActive && state.voiceAudioPlaying) {
+          if (vmTtsMode) stopCaptionTts(true);
+          else {
+            const audio = $("vm-audio");
+            if (audio) audio.pause();
+          }
+        } else {
+          playVoiceMemory(vm, false);
+        }
+      });
+
+      const mapBtn = smallButton("Map", () => {
+        const it = state.itemsById.get(vm.id);
+        if (it) showSpot(it);
+        else {
           switchTab("nav");
-          startNavigation({ title: vm.name, x: vm.x, z: vm.z, layer: vm.layer });
+          setLayer(vm.layer);
+          if (map) map.setView([vm.z, vm.x], 6);
         }
       });
 
       const checkBtn = document.createElement("button");
       checkBtn.className = "icon-btn";
-      checkBtn.style.cssText = "width:26px;height:26px;font-size:12px;flex-shrink:0;";
+      checkBtn.style.cssText = "width:28px;height:28px;font-size:12px;";
       checkBtn.title = heard ? "Mark unheard" : "Mark heard";
       checkBtn.textContent = heard ? "✓" : "○";
-      checkBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (state.heardVoices.has(vm.id)) state.heardVoices.delete(vm.id);
-        else state.heardVoices.add(vm.id);
-        localStorage.setItem("zeldaNotesVoices", JSON.stringify([...state.heardVoices]));
-        renderVoiceMemories();
-      });
+      checkBtn.addEventListener("click", () => setVoiceHeard(vm.id, !heard));
 
-      chip.appendChild(mainBtn);
-      chip.appendChild(checkBtn);
-      el.appendChild(chip);
+      actions.append(playBtn, mapBtn, checkBtn);
+      row.append(info, actions);
+      el.appendChild(row);
     }
   }
 
@@ -2500,6 +3260,11 @@
   }
 
   window.__znHandleBack = function () {
+    const vmBanner = $("voice-memory-banner");
+    if (vmBanner && !vmBanner.classList.contains("hidden") && !vmBanner.classList.contains("compact")) {
+      closeVoicePlayer();
+      return true;
+    }
     const onboard = $("onboarding-modal");
     if (onboard && !onboard.classList.contains("hidden")) {
       onboard.classList.add("hidden");
@@ -2748,6 +3513,11 @@
     });
     $("btn-detail-toggle").addEventListener("click", () => {
       if (!state.selectedItem) return;
+      if (state.selectedItem.cat === "voice_memory") {
+        setVoiceHeard(state.selectedItem.id, !state.voiceHeardSet.has(state.selectedItem.id));
+        openItemDetail(state.selectedItem);
+        return;
+      }
       state.overrides[state.selectedItem.id] = !isDone(state.selectedItem);
       saveOverrides();
       openItemDetail(state.selectedItem);
@@ -2813,9 +3583,220 @@
       state.lastNavLayerWarn = null;
       renderPlayerAndNav();
     });
-    $("btn-dismiss-memory").addEventListener("click", () => {
-      state.dismissedMemoryId = state.activeMemoryId;
-      $("voice-memory-banner").classList.add("hidden");
+    $("btn-dismiss-memory").addEventListener("click", closeVoicePlayer);
+    $("btn-open-voices")?.addEventListener("click", () => switchTab("voices"));
+    $("btn-vm-follow-closest")?.addEventListener("click", () => {
+      follow({ type: "near", only: 9 });
+      switchTab("nav");
+    });
+    const vmAudio = $("vm-audio");
+    const vmBanner = $("voice-memory-banner");
+    if (vmAudio) {
+      vmAudio.addEventListener("play", () => {
+        state.voiceAudioPlaying = true;
+        stopTtsNow();
+        $("btn-vm-play-pause").textContent = "⏸";
+        vmBanner?.classList.add("playing");
+        startCaptionTimer();
+        renderVoiceMemories();
+      });
+      vmAudio.addEventListener("pause", () => {
+        state.voiceAudioPlaying = false;
+        $("btn-vm-play-pause").textContent = "▶";
+        vmBanner?.classList.remove("playing");
+        stopCaptionTimer();
+        renderVoiceMemories();
+      });
+      vmAudio.addEventListener("ended", () => {
+        state.voiceAudioPlaying = false;
+        $("btn-vm-play-pause").textContent = "▶";
+        vmBanner?.classList.remove("playing");
+        stopCaptionTimer();
+        if (vmAudio.duration > 0) updateCaptionHighlight(vmAudio.duration, vmAudio.duration);
+        renderVoiceMemories();
+      });
+      vmAudio.addEventListener("timeupdate", () => {
+        const dur = vmAudio.duration || 0;
+        if (dur > 0) $("vm-seek").value = String((vmAudio.currentTime / dur) * 100);
+        $("vm-time").textContent = `${formatClock(vmAudio.currentTime)} / ${formatClock(dur)}`;
+        updateCaptionHighlight(vmAudio.currentTime, dur);
+      });
+      vmAudio.addEventListener("error", () => {
+        state.voiceAudioPlaying = false;
+        $("btn-vm-play-pause").textContent = "▶";
+        vmBanner?.classList.remove("playing");
+        stopCaptionTimer();
+        const msgEl = $("vm-player-msg");
+        if (msgEl && state.voicePlayingId) {
+          msgEl.textContent = "Audio failed to load. Check your imported pack or Pack URL.";
+          msgEl.classList.remove("hidden");
+        }
+      });
+    }
+    $("btn-vm-expand")?.addEventListener("click", () => {
+      if (!vmBanner) return;
+      setVoiceCompact(!vmBanner.classList.contains("compact"));
+    });
+    $("voice-memory-backdrop")?.addEventListener("click", () => {
+      if (vmBanner && !vmBanner.classList.contains("compact")) setVoiceCompact(true);
+    });
+    vmBanner?.querySelector(".vm-portrait-frame")?.addEventListener("click", () => {
+      if (vmBanner.classList.contains("compact")) setVoiceCompact(false);
+    });
+    vmBanner?.querySelector(".voice-memory-info")?.addEventListener("click", () => {
+      if (vmBanner.classList.contains("compact")) setVoiceCompact(false);
+    });
+    const vmCapScroll = $("vm-caption-text");
+    if (vmCapScroll) {
+      const pauseAutoScroll = () => { vmCaptionUserScrollUntil = Date.now() + 4500; };
+      vmCapScroll.addEventListener("touchstart", pauseAutoScroll, { passive: true });
+      vmCapScroll.addEventListener("wheel", pauseAutoScroll, { passive: true });
+      vmCapScroll.addEventListener("pointerdown", pauseAutoScroll, { passive: true });
+    }
+    $("btn-vm-play-pause")?.addEventListener("click", () => {
+      const curVm = state.voicePlayingId ? state.voiceById.get(state.voicePlayingId) : null;
+      if (vmTtsMode) {
+        if (vmTtsPlaying) stopCaptionTts(true);
+        else if (curVm) startCaptionTts(curVm, vmTtsCurrentChar);
+        return;
+      }
+      if (!vmAudio) return;
+      if (vmAudio.paused) vmAudio.play().catch(() => {});
+      else vmAudio.pause();
+    });
+    $("btn-vm-restart")?.addEventListener("click", () => {
+      const curVm = state.voicePlayingId ? state.voiceById.get(state.voicePlayingId) : null;
+      if (vmTtsMode) {
+        if (curVm) startCaptionTts(curVm, 0);
+        return;
+      }
+      if (!vmAudio) return;
+      vmAudio.currentTime = 0;
+      updateCaptionHighlight(0, vmAudio.duration || 0, true);
+      vmAudio.play().catch(() => {});
+    });
+    $("vm-seek")?.addEventListener("input", (ev) => {
+      const pct = Number(ev.target.value) / 100;
+      if (vmTtsMode) {
+        if (vmTtsText) updateCaptionHighlightByChar(Math.round(pct * vmTtsText.length), true);
+        return;
+      }
+      if (vmAudio && vmAudio.duration > 0) {
+        vmAudio.currentTime = pct * vmAudio.duration;
+        updateCaptionHighlight(vmAudio.currentTime, vmAudio.duration, true);
+      }
+    });
+    $("vm-seek")?.addEventListener("change", (ev) => {
+      if (!vmTtsMode || !vmCaptionWords.length) return;
+      const curVm = state.voicePlayingId ? state.voiceById.get(state.voicePlayingId) : null;
+      if (!curVm) return;
+      const targetChar = Math.round((Number(ev.target.value) / 100) * (vmTtsText.length || 1));
+      let best = vmCaptionWords[0];
+      for (const w of vmCaptionWords) {
+        if (w.c0 <= targetChar) best = w;
+        else break;
+      }
+      startCaptionTts(curVm, best.c0);
+    });
+    if ($("vm-toggle-tts-fallback")) {
+      $("vm-toggle-tts-fallback").checked = Boolean(state.voiceTtsFallback);
+      $("vm-toggle-tts-fallback").addEventListener("change", (ev) => {
+        state.voiceTtsFallback = ev.target.checked;
+        localStorage.setItem("vmTtsFallback", state.voiceTtsFallback ? "1" : "0");
+        renderVoiceMemories();
+      });
+    }
+    if ($("vm-toggle-prefer-tts")) {
+      $("vm-toggle-prefer-tts").checked = Boolean(state.voicePreferTts);
+      $("vm-toggle-prefer-tts").addEventListener("change", (ev) => {
+        state.voicePreferTts = ev.target.checked;
+        localStorage.setItem("vmPreferTts", state.voicePreferTts ? "1" : "0");
+        renderVoiceMemories();
+      });
+    }
+    if ($("vm-tts-lang")) {
+      $("vm-tts-lang").value = state.voiceTtsLang || "";
+      $("vm-tts-lang").addEventListener("change", (ev) => {
+        state.voiceTtsLang = ev.target.value || "";
+        localStorage.setItem("vmTtsLang", state.voiceTtsLang);
+        const curVm = state.voicePlayingId ? state.voiceById.get(state.voicePlayingId) : null;
+        if (vmTtsMode && vmTtsPlaying && curVm) startCaptionTts(curVm, vmTtsCurrentChar);
+      });
+    }
+    $("vm-import-input")?.addEventListener("change", (ev) => {
+      importVoiceFiles(ev.target.files);
+      ev.target.value = "";
+    });
+    const saveVoiceCfg = async (patch, statusText = "") => {
+      const msg = $("vm-pack-msg");
+      try {
+        const res = await fetch("/api/voices/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Save failed");
+        state.voiceConfig = { ...state.voiceConfig, ...data };
+        updateVoicePackStatus();
+        renderVoiceMemories();
+        if (statusText && msg) { msg.className = "status-msg"; msg.textContent = statusText; }
+      } catch (err) {
+        if (msg) { msg.className = "status-msg err"; msg.textContent = err.message; }
+      }
+    };
+    $("btn-vm-save-url")?.addEventListener("click", () => {
+      saveVoiceCfg({ base_url: $("vm-base-url").value.trim(), pattern: $("vm-pattern").value.trim() || "{id}.mp3" }, "Saved Pack URL.");
+    });
+    $("vm-toggle-autoplay")?.addEventListener("change", (ev) => saveVoiceCfg({ auto_play: ev.target.checked }));
+    $("vm-toggle-replay")?.addEventListener("change", (ev) => saveVoiceCfg({ replay_heard: ev.target.checked }));
+    $("btn-vm-download")?.addEventListener("click", async () => {
+      const msg = $("vm-pack-msg");
+      const url = $("vm-base-url").value.trim();
+      const pattern = $("vm-pattern").value.trim() || "{id}.mp3";
+      if (!url) {
+        msg.className = "status-msg err";
+        msg.textContent = "Enter a Pack URL first.";
+        return;
+      }
+      msg.textContent = "";
+      try {
+        await saveVoiceCfg({ base_url: url, pattern });
+        const r = await fetch("/api/voices/download", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url }),
+        });
+        const st = await r.json();
+        if (!r.ok) throw new Error(st.error || "Download failed");
+        updateVoicePackStatus(st);
+        startVoiceDlPolling();
+      } catch (err) {
+        msg.className = "status-msg err";
+        msg.textContent = err.message;
+      }
+    });
+    $("btn-vm-cancel-dl")?.addEventListener("click", () => fetch("/api/voices/download", { method: "DELETE" }).catch(() => {}));
+    $("btn-vm-remove-pack")?.addEventListener("click", async () => {
+      if (!confirm("Remove all downloaded/imported Voice Memory audio files from this device?")) return;
+      closeVoicePlayer();
+      await fetch("/api/voices/pack", { method: "DELETE" }).catch(() => {});
+      await loadVoices();
+    });
+    document.querySelectorAll("[data-vm-speaker]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.voiceFilterSpeaker = btn.dataset.vmSpeaker;
+        document.querySelectorAll("[data-vm-speaker]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderVoiceMemories();
+      });
+    });
+    $("vm-unheard-only")?.addEventListener("change", (ev) => {
+      state.voiceFilterUnheard = ev.target.checked;
+      renderVoiceMemories();
+    });
+    $("vm-search")?.addEventListener("input", (ev) => {
+      state.voiceSearch = ev.target.value;
+      renderVoiceMemories();
     });
     $("btn-voice").addEventListener("click", () => {
       state.voiceOn = !state.voiceOn;
@@ -3042,6 +4023,7 @@
     // The mod name takes the region slot, so it shows in details and is searchable.
     state.modItems = (overlay?.items || []).map((it) => ({ ...it, region: modById.get(it.mod).name, color: modById.get(it.mod).color }));
     applyServerState(await stateResp.json());
+    await loadVoices().catch(console.error);
     await loadSharingData().catch(console.error); // live updates must start anyway
     const onboardEl = $("onboarding-modal");
     if (onboardEl && !localStorage.getItem("zeldaNotesPairedOnce") && !(state.player.packet_count > 0)) {
@@ -3061,6 +4043,7 @@
           state.lastSharingRev = live.sharing_rev;
         }
         if (live.choice_rev !== undefined && live.choice_rev !== state.choice.rev) await fetchChoice();
+        if (live.voice_rev !== undefined && live.voice_rev !== state.voiceRev) await loadVoices();
         if (live.active && live.source !== "save_pos") {
           setPlayerPos(live, false);
         } else {

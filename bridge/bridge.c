@@ -831,6 +831,8 @@ static void poll_pair_discovery_locked(int fd) {
 /* What the player follows, see LnChoicePacket. Changed only while g_udp_lock is held. */
 static LnChoicePacket g_choice = {.magic = LN_CHOICE_MAGIC};
 static u32 g_choice_for_phone, g_choice_for_overlay; /* 1 = to be sent */
+static LnVoicePacket g_voices = {.magic = LN_VOICE_MAGIC};
+static u32 g_voices_for_phone, g_voices_for_overlay; /* 1 = to be sent */
 
 /* The line after `key` in a message from the phone, or 0. */
 static const char *choice_field(const char *msg, const char *key) {
@@ -887,6 +889,32 @@ static void choice_from_phone(const char *msg) {
     g_choice_for_overlay = 1;
 }
 
+static void voice_from_phone(const char *msg) {
+    const char *tok = choice_field(msg, "token=");
+    u32 i = 0;
+    if (!tok || !g_token[0]) return;
+    while (g_token[i] && tok[i] == g_token[i]) i++;
+    if (g_token[i] || (tok[i] && tok[i] != '\n')) return;
+    if (msg[3] == 'W') {
+        g_voices_for_phone = 1;
+        return;
+    }
+    if (msg[3] != 'O') return;
+    static LnVoicePacket in;
+    kh_memset(&in, 0, sizeof(in));
+    in.magic = LN_VOICE_MAGIC;
+    const char *v = choice_field(msg, "rev=");
+    if (!v || !choice_hex(v, &in.rev)) return;
+    const char *h = choice_field(msg, "heard=");
+    if (!h) return;
+    for (i = 0; i < LN_VOICE_WORDS; i++) {
+        if (choice_hex(h + i * 8u, &in.heard[i]) != 8u) return;
+    }
+    if (in.rev <= g_voices.rev) return;
+    kh_memcpy(&g_voices, &in, sizeof(in));
+    g_voices_for_overlay = 1;
+}
+
 static u32 choice_cookie(void) {
     static u32 cookie;
     while (!cookie) cookie = (u32)(read_cntvct() * 0x9e3779b97f4a7c15ULL >> 32);
@@ -895,7 +923,7 @@ static u32 choice_cookie(void) {
 
 /* Answers from the phone and the overlay, without waiting. */
 static void read_inbox_locked(int fd) {
-    static union { char text[1400]; LnChoicePacket choice; } rx;
+    static union { char text[1400]; LnChoicePacket choice; LnVoicePacket voice; } rx;
     for (u32 i = 0; g_nn_recv && i < 4u; i++) {
         const s64 n = g_nn_recv(fd, rx.text, sizeof(rx.text) - 1u, 0x80 /* MSG_DONTWAIT */);
         if (n <= 7) return;
@@ -904,8 +932,14 @@ static void read_inbox_locked(int fd) {
             if (rx.choice.cookie != choice_cookie() || rx.choice.rev <= g_choice.rev) continue;
             kh_memcpy(&g_choice, &rx.choice, (u32)n);
             g_choice_for_phone = 1;
+        } else if (ln_voice_ok(&rx.voice, n)) {
+            if (rx.voice.cookie != choice_cookie() || rx.voice.rev <= g_voices.rev) continue;
+            kh_memcpy(&g_voices, &rx.voice, sizeof(g_voices));
+            g_voices_for_phone = 1;
         } else if (rx.text[0] == 'L' && rx.text[1] == 'N' && (rx.text[2] == 'C' || rx.text[2] == 'W')) {
             choice_from_phone(rx.text);
+        } else if (rx.text[0] == 'L' && rx.text[1] == 'N' && rx.text[2] == 'V') {
+            voice_from_phone(rx.text);
         } else if (!g_token[0] || g_http_fail_streak >= 2u) {
             handle_znpair_rx(rx.text, n);
         }
@@ -914,6 +948,18 @@ static void read_inbox_locked(int fd) {
 
 static u32 append_hex(char *d, u32 p, u32 cap, u32 v) {
     for (int at = 28; at >= 0 && p + 1u < cap; at -= 4) d[p++] = "0123456789abcdef"[v >> at & 15u];
+    return p;
+}
+
+static u32 voice_json(char *d, u32 cap) {
+    u32 p = append_str(d, 0, cap, "{\"type\":\"voices\",\"rev\":");
+    p = append_u32(d, p, cap, g_voices.rev);
+    p = append_str(d, p, cap, ",\"heard\":\"");
+    for (u32 i = 0; i < LN_VOICE_WORDS; i++) p = append_hex(d, p, cap, g_voices.heard[i]);
+    p = append_str(d, p, cap, "\",\"tok\":\"");
+    p = append_str(d, p, cap, g_token);
+    p = append_str(d, p, cap, "\"}");
+    d[p] = 0;
     return p;
 }
 
@@ -1728,6 +1774,21 @@ static void send_choice_overlay(int due) {
     if (send) send_to_overlay(&pkt, LN_CHOICE_SIZE(pkt.count));
 }
 
+static void send_voice_overlay(int due) {
+    static LnVoicePacket pkt;
+    static u32 waited;
+    spin_lock(&g_udp_lock);
+    if (due) waited++;
+    const int send = g_voices_for_overlay || waited >= 3u;
+    if (send) {
+        waited = g_voices_for_overlay = 0;
+        kh_memcpy(&pkt, &g_voices, sizeof(pkt));
+        pkt.cookie = choice_cookie();
+    }
+    spin_unlock(&g_udp_lock);
+    if (send) send_to_overlay(&pkt, sizeof(pkt));
+}
+
 static u32 send_live_quests(u64 mgr) {
     static LnQuestPacket now, sent;
     static u32 waited;
@@ -1776,6 +1837,7 @@ static void send_live_flags(u64 now) {
     if (__atomic_exchange_n(&busy, 1u, __ATOMIC_ACQ_REL)) return;
     last = now;
     send_choice_overlay(1);
+    send_voice_overlay(1);
     static LnLivePacket pkt;
     u32 found = 0;
     const u64 mgr = ln_flag_manager(g_modules[g_main_idx].base);
@@ -1827,14 +1889,24 @@ static void share_choice(void) {
     static volatile u32 busy;
     if (__atomic_exchange_n(&busy, 1u, __ATOMIC_ACQ_REL)) return;
     if (g_choice_for_overlay) send_choice_overlay(0);
-    u32 len = 0;
+    if (g_voices_for_overlay) send_voice_overlay(0);
+    u32 len = 0, vlen = 0;
+    static char vjson[256];
     spin_lock(&g_udp_lock);
     if (g_choice_for_phone && g_choice.rev) len = choice_json(json, sizeof(json));
     g_choice_for_phone = 0;
+    if (g_voices_for_phone && g_voices.rev) vlen = voice_json(vjson, sizeof(vjson));
+    g_voices_for_phone = 0;
     spin_unlock(&g_udp_lock);
     if (len) {
         send_udp_packet(json, len);
         log_x("porter: choices sent to the phone rev=", g_choice.rev);
+        log_s("\n");
+        flush_log();
+    }
+    if (vlen) {
+        send_udp_packet(vjson, vlen);
+        log_x("porter: voices sent to the phone rev=", g_voices.rev);
         log_s("\n");
         flush_log();
     }
@@ -1871,6 +1943,8 @@ static void send_pos_udp(u32 px, u32 py, u32 pz, u32 fx, u32 fy, u32 fz, const c
     pos = append_str(json, pos, sizeof(json), layer);
     pos = append_str(json, pos, sizeof(json), "\",\"ch\":"); /* the phone answers when it has another one */
     pos = append_u32(json, pos, sizeof(json), g_choice.rev);
+    pos = append_str(json, pos, sizeof(json), ",\"vr\":");
+    pos = append_u32(json, pos, sizeof(json), g_voices.rev);
     pos = append_str(json, pos, sizeof(json), ",\"tok\":\"");
     pos = append_str(json, pos, sizeof(json), g_token);
     pos = append_str(json, pos, sizeof(json), "\"}");
